@@ -29,5 +29,5 @@
     "fabric-api-base": "*"
   },
 
-  "suggests": { "vmwar": "*", "territorymap": "*" }
+  "suggests": { "vmwar": ">=1.1.19", "territorymap": ">=0.5.14" }
 }
