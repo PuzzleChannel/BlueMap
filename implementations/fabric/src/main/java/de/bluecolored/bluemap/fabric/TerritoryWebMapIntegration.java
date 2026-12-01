@@ -738,9 +738,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                         territory.name(), territory.areas(), territory.borderColor(),
                         territory.fillColor(), territory.personal() ? 0.0f : 0.32f, 3, y);
 
-                // Personal territories keep their outer border, but the client hides
-                // personal-zone names and does not render their CORE/FRONTIER overlays.
-                if (!territory.personal() && !"PLAYER".equals(territory.type())) {
+                // vmwp_ personal territories keep only their outer border. Team-linked
+                // PLAYER zones are still real FRONTIER territories and must keep that outline.
+                if (!territory.personal()) {
                     addAreaMarkers(map, coreSet, "core:" + territory.id(),
                             territory.name() + " — CORE", territory.coreAreas(),
                             0x8FD8FF, 0x8FD8FF, 0.0f, 2, y);
