@@ -99,6 +99,10 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private static final int MAX_LABELS = 20_000;
     private static final int MAX_TERRITORY_LABELS_PER_MAP = 800;
     private static final int MAX_CUSTOM_LABELS_PER_MAP = 1_200;
+    // BlueMap distances are measured along the camera view plane in world blocks.
+    // This approximates Territory Map's CITY_LABEL_MAX_WINDOW_SIZE / CUSTOM_LABEL_MAX_WINDOW_SIZE (18 * 512 blocks).
+    private static final double SETTLEMENT_LABEL_MAX_DISTANCE = 12_288.0;
+    private static final double CUSTOM_LABEL_MAX_DISTANCE = 12_288.0;
     private static final int MAX_WARS = 10_000;
     private static final int MAX_SECTOR_CHUNKS = 64;
     private static final int MAX_LIVES_ENTRIES = 100_000;
@@ -765,6 +769,11 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 );
                 marker.setDetail(colorLabelHtml(label, territoryLabelColor(territory)));
                 marker.setStyleClasses(List.of("vm-territory-label"));
+                if ("CITY".equals(territory.type()) || "CAPITAL".equals(territory.type())) {
+                    // Country labels remain visible at every zoom; settlement names fade out
+                    // at the same broad world-map scale used by TerritoryMapRenderer.
+                    marker.setMaxDistance(SETTLEMENT_LABEL_MAX_DISTANCE);
+                }
                 labelSet.put("territory-label:" + territory.id(), marker);
                 territoryLabelCount++;
             }
@@ -778,6 +787,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 );
                 marker.setDetail(colorLabelHtml(label.text(), label.color()));
                 marker.setStyleClasses(List.of("vm-territory-label"));
+                marker.setMaxDistance(CUSTOM_LABEL_MAX_DISTANCE);
                 labelSet.put("custom-label:" + label.id(), marker);
                 customLabelCount++;
             }
