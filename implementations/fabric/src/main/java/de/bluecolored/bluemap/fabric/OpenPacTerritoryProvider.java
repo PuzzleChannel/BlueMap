@@ -61,6 +61,14 @@ final class OpenPacTerritoryProvider implements IClaimsManagerListenerAPI, AutoC
     ) {
     }
 
+    private record PendingChunkChange(
+            Identifier dimension,
+            int chunkX,
+            int chunkZ,
+            IPlayerChunkClaimAPI claim
+    ) {
+    }
+
     private final MinecraftServer server;
     private volatile BiConsumer<String, List<Claim>> updateListener;
     private final Map<Identifier, Map<Long, Claim>> claimsByDimension = new ConcurrentHashMap<>();
