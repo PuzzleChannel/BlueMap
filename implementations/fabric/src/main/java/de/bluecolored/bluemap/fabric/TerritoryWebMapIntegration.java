@@ -791,21 +791,42 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 int fontSize = territoryLabelFontSize(territory, label);
                 if (fontSize <= 0) continue;
 
-                HtmlMarker marker = new HtmlMarker(
-                        label,
-                        new Vector3d(center[0], y, center[1]),
-                        territoryTextHtml(label, territoryLabelColor(territory), fontSize)
-                );
-                marker.setStyleClasses(List.of("vm-territory-text-label"));
-                marker.setMinDistance(1.0);
-                if ("CITY".equals(territory.type()) || "CAPITAL".equals(territory.type())) {
-                    // Country labels remain visible at every zoom; settlement names fade out
-                    // at the same broad world-map scale used by TerritoryMapRenderer.
+                Vector3d position = new Vector3d(center[0], y, center[1]);
+                int labelColor = territoryLabelColor(territory);
+                boolean settlement = "CITY".equals(territory.type()) || "CAPITAL".equals(territory.type());
+
+                if (settlement) {
+                    // Settlement labels keep their existing near-zoom visibility window.
+                    HtmlMarker marker = new HtmlMarker(
+                            label,
+                            position,
+                            territoryTextHtml(label, labelColor, fontSize)
+                    );
+                    marker.setStyleClasses(List.of("vm-territory-text-label"));
+                    marker.setMinDistance(1.0);
                     marker.setMaxDistance(SETTLEMENT_LABEL_MAX_DISTANCE);
+                    labelSet.put("territory-label:" + territory.id(), marker);
                 } else {
-                    marker.setMaxDistance(GLOBAL_MARKER_MAX_DISTANCE);
+                    // HTML markers use screen pixels, so a single fixed-size label looks
+                    // oversized when the camera zooms out. Swap through smaller variants
+                    // as camera distance grows; at world view the label is only 4px high.
+                    double[] minDistances = {1.0, 9_216.0, 18_432.0, 36_864.0};
+                    double[] maxDistances = {9_216.0, 18_432.0, 36_864.0, GLOBAL_MARKER_MAX_DISTANCE};
+                    double[] sizeScales = {1.0, 0.62, 0.36, 0.18};
+
+                    for (int level = 0; level < sizeScales.length; level++) {
+                        int scaledFontSize = Math.max(4, (int) Math.round(fontSize * sizeScales[level]));
+                        HtmlMarker marker = new HtmlMarker(
+                                label,
+                                position,
+                                territoryTextHtml(label, labelColor, scaledFontSize)
+                        );
+                        marker.setStyleClasses(List.of("vm-territory-text-label"));
+                        marker.setMinDistance(minDistances[level]);
+                        marker.setMaxDistance(maxDistances[level]);
+                        labelSet.put("territory-label:" + territory.id() + ":zoom-" + level, marker);
+                    }
                 }
-                labelSet.put("territory-label:" + territory.id(), marker);
                 territoryLabelCount++;
             }
 
