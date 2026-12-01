@@ -1273,7 +1273,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         String safeColor = String.format("%06X", color & 0x00FFFFFF);
         return "<span style=\"color:#" + safeColor
                 + ";text-shadow:1px 1px 2px #000, -1px -1px 2px #000;\">"
-                + escapeHtml(text).replace("\\n", "<br>")
+                + escapeHtml(text).replace("\r\n", "<br>").replace("\n", "<br>").replace("\r", "<br>")
                 + "</span>";
     }
 
