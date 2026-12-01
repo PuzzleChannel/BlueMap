@@ -9,7 +9,7 @@ The integration is built around these project branches, not generic claim-provid
 - `PuzzleChannel/territory_map` — `feature/vmwar-territory-api`, Territory Map 0.5.14 / Territory War API v3.
 - `PuzzleChannel/vmwar` — `feature/1.1.12-local-claim-overlay-transfer`, VMWar 1.1.19.
 - Minecraft 26.2, Java 25, Fabric API 0.161.0+26.2.
-- Fabric Loader 0.20.1 or newer (VMWar 1.1.8 requirement).
+- Fabric Loader 0.20.1 or newer (required by VMWar 1.1.19).
 
 BlueMap uses Fabric's ObjectShare API to read `territorymap:war_api_v3:revision` and `territorymap:war_api_v3:snapshot`. It does not import Territory Map or VMWar implementation classes and does not depend on Open Parties and Claims.
 
@@ -29,7 +29,7 @@ Territory geometry and ownership metadata come from Territory Map's versioned AP
 
 `<world-root>/data/territorymap/territories.json`
 
-War state is read from the exact VMWar 1.1.8 binary format:
+War state is read from the exact VMWar 1.1.19 binary format:
 
 `<world-root>/data/vmwar/wars.dat`
 
