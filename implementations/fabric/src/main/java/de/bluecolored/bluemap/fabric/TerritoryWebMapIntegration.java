@@ -474,47 +474,164 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     }
 
     private void addTerritoryMarkers(BlueMapMap map, MarkerSet markerSet, TerritoryData territory, float y) {
-        int areaIndex = 0;
-        Area largest = null;
-        long largestChunkCount = -1;
+        List<Ring> rings = traceRectangleBoundaries(territory.areas());
+        if (rings.isEmpty()) {
+            Logger.global.logWarning("VM territory map: could not trace the boundary of territory '" + territory.id() + "'.");
+            return;
+        }
 
-        for (Area area : territory.areas()) {
-            Shape shape = Shape.createRect(
-                    (double) area.minX() * 16.0,
-                    (double) area.minZ() * 16.0,
-                    ((double) area.maxX() + 1.0) * 16.0,
-                    ((double) area.maxZ() + 1.0) * 16.0
-            );
+        List<Ring> outerRings = new ArrayList<>();
+        List<Ring> holeRings = new ArrayList<>();
+        for (Ring ring : rings) {
+            if (ring.signedArea() >= 0.0) outerRings.add(ring);
+            else holeRings.add(ring);
+        }
 
-            ShapeMarker marker = new ShapeMarker(territory.name(), shape, y);
+        if (outerRings.isEmpty() && !holeRings.isEmpty()) {
+            Ring largest = holeRings.stream()
+                    .max(Comparator.comparingDouble(r -> Math.abs(r.signedArea())))
+                    .orElseThrow();
+            outerRings.add(new Ring(largest.points(), Math.abs(largest.signedArea())));
+            holeRings.remove(largest);
+        }
+
+        Ring largestOuter = null;
+        int componentIndex = 0;
+        for (Ring outer : outerRings) {
+            ShapeMarker marker = new ShapeMarker(territory.name(), toShape(outer), y);
             marker.setColors(
                     new Color(territory.borderColor(), 1.0f),
                     new Color(territory.fillColor(), 0.20f)
             );
             marker.setLineWidth(3);
             marker.setDepthTestEnabled(false);
-            markerSet.put("territory:" + territory.id() + ":area:" + areaIndex++, marker);
 
-            long count = ((long) area.maxX() - area.minX() + 1L) * ((long) area.maxZ() - area.minZ() + 1L);
-            if (count > largestChunkCount) {
-                largestChunkCount = count;
-                largest = area;
+            for (Ring hole : holeRings) {
+                if (contains(outer.points(), hole.points().getFirst())) {
+                    marker.getHoles().add(toShape(hole));
+                }
+            }
+
+            markerSet.put("territory:" + territory.id() + ":border:" + componentIndex++, marker);
+            if (largestOuter == null || Math.abs(outer.signedArea()) > Math.abs(largestOuter.signedArea())) {
+                largestOuter = outer;
             }
         }
 
-        if (largest != null && !territory.name().isBlank()) {
-            double centerX = (((double) largest.minX() + largest.maxX() + 1.0) * 0.5) * 16.0;
-            double centerZ = (((double) largest.minZ() + largest.maxZ() + 1.0) * 0.5) * 16.0;
-            String icon = colorIcon(map, territory.borderColor());
+        if (largestOuter != null && !territory.name().isBlank()) {
+            double[] center = centerOfBounds(largestOuter.points());
             POIMarker name = new POIMarker(
                     territory.name(),
-                    new Vector3d(centerX, y, centerZ),
-                    icon,
+                    new Vector3d(center[0] * 16.0, y, center[1] * 16.0),
+                    colorIcon(map, territory.borderColor()),
                     new Vector2i(16, 16)
             );
             name.setDetail(territory.name());
             markerSet.put("territory-name:" + territory.id(), name);
         }
+    }
+
+    /**
+     * Merges the chunk-aligned rectangles that represent one saved territory.
+     * Shared edges are cancelled, leaving only the real outer borders and holes.
+     * Work is proportional to the rectangles' perimeters rather than their area.
+     */
+    private static List<Ring> traceRectangleBoundaries(List<Area> areas) {
+        if (areas == null || areas.isEmpty()) return List.of();
+
+        if (areas.size() == 1) {
+            Area area = areas.getFirst();
+            List<Vertex> points = List.of(
+                    new Vertex(area.minX(), area.minZ()),
+                    new Vertex(area.maxX() + 1, area.minZ()),
+                    new Vertex(area.maxX() + 1, area.maxZ() + 1),
+                    new Vertex(area.minX(), area.maxZ() + 1)
+            );
+            return List.of(new Ring(points, signedArea(points)));
+        }
+
+        Set<Edge> remaining = new HashSet<>();
+        long processedEdges = 0;
+        for (Area area : areas) {
+            long minX = area.minX();
+            long minZ = area.minZ();
+            long maxX = (long) area.maxX() + 1L;
+            long maxZ = (long) area.maxZ() + 1L;
+            long width = maxX - minX;
+            long depth = maxZ - minZ;
+            processedEdges += 2L * (width + depth);
+            if (processedEdges > 10_000_000L) {
+                Logger.global.logWarning("VM territory map: territory boundary input is too complex; skipped one territory.");
+                return List.of();
+            }
+
+            for (long x = minX; x < maxX; x++) {
+                toggleBoundaryEdge(remaining, new Edge(
+                        new Vertex((int) x, (int) minZ),
+                        new Vertex((int) (x + 1L), (int) minZ)
+                ));
+                toggleBoundaryEdge(remaining, new Edge(
+                        new Vertex((int) (x + 1L), (int) maxZ),
+                        new Vertex((int) x, (int) maxZ)
+                ));
+            }
+
+            for (long z = minZ; z < maxZ; z++) {
+                toggleBoundaryEdge(remaining, new Edge(
+                        new Vertex((int) maxX, (int) z),
+                        new Vertex((int) maxX, (int) (z + 1L))
+                ));
+                toggleBoundaryEdge(remaining, new Edge(
+                        new Vertex((int) minX, (int) (z + 1L)),
+                        new Vertex((int) minX, (int) z)
+                ));
+            }
+
+            if (remaining.size() > MAX_BOUNDARY_EDGES) {
+                Logger.global.logWarning("VM territory map: merged territory boundary exceeds the edge safety limit; skipped one territory.");
+                return List.of();
+            }
+        }
+
+        Map<Vertex, List<Edge>> outgoing = new HashMap<>();
+        for (Edge edge : remaining) addEdge(edge, outgoing, remaining);
+        return traceEdgeSet(outgoing, remaining);
+    }
+
+    private static void toggleBoundaryEdge(Set<Edge> edges, Edge edge) {
+        Edge reverse = new Edge(edge.to(), edge.from());
+        if (!edges.remove(reverse)) edges.add(edge);
+    }
+
+    private static List<Ring> traceEdgeSet(Map<Vertex, List<Edge>> outgoing, Set<Edge> remaining) {
+        List<Ring> rings = new ArrayList<>();
+        while (!remaining.isEmpty()) {
+            Edge first = remaining.iterator().next();
+            List<Vertex> points = new ArrayList<>();
+            points.add(first.from());
+            Edge current = first;
+            int guard = 0;
+
+            while (true) {
+                if (!remaining.remove(current)) break;
+                points.add(current.to());
+                if (current.to().equals(first.from())) break;
+                if (++guard > MAX_BOUNDARY_EDGES) return List.of();
+
+                List<Edge> candidates = outgoing.getOrDefault(current.to(), List.of()).stream()
+                        .filter(remaining::contains)
+                        .toList();
+                if (candidates.isEmpty()) break;
+                current = chooseNext(current, candidates);
+            }
+
+            if (points.size() < 4 || !points.getFirst().equals(points.getLast())) continue;
+            points.removeLast();
+            points = simplify(points);
+            if (points.size() >= 3) rings.add(new Ring(List.copyOf(points), signedArea(points)));
+        }
+
+        return rings;
     }
 
     private void renderClaimsForDimension(String dimension) {
