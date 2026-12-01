@@ -5,15 +5,12 @@ plugins {
     alias ( libs.plugins.loom )
 }
 
-val supportedMinecraftVersions = listOf(
-    "26.1", "26.1.1", "26.1.2",
-    "26.2",
-    "26.3"
-)
 
-val minecraftVersion = "26.1"
-val fabricLoaderVersion = "0.18.4"
-val fabricApiVersion = "0.144.0+26.1"
+val supportedMinecraftVersions = listOf("26.2")
+
+val minecraftVersion = "26.2"
+val fabricLoaderVersion = "0.20.1"
+val fabricApiVersion = "0.161.0+26.2"
 
 val shadowInclude: Configuration = configurations.create("shadowInclude")
 configurations.api.get().extendsFrom(shadowInclude)
