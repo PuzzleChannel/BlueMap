@@ -841,11 +841,6 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         };
     }
 
-    private static boolean containsChunk(List<Area> areas, int x, int z) {
-        for (Area area : areas) if (area.contains(x, z)) return true;
-        return false;
-    }
-
     private void renderWars(
             BlueMapMap map,
             MarkerSet warSet,
@@ -938,27 +933,6 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             }
         }
         return 0xFFB020;
-    }
-
-    private static void skipLives(DataInputStream input) throws IOException {
-        int count = input.readInt();
-        if (count < 0 || count > MAX_LIVES_ENTRIES) throw new IOException("Invalid VMWar lives map size: " + count);
-        for (int i = 0; i < count; i++) {
-            input.readLong();
-            input.readLong();
-            input.readInt();
-        }
-    }
-
-    private void cacheOverlayHeights() {
-        for (ServerLevel level : server.getAllLevels()) {
-            String dimension = level.dimension().identifier().toString();
-            overlayHeights.put(dimension, level.getSeaLevel() + 1.0f);
-        }
-    }
-
-    private static float alphaColor(int rgb, float alpha) {
-        return alpha <= 0.0f ? 0.0f : Math.max(0.0f, Math.min(1.0f, alpha));
     }
 
     private static List<Ring> traceRectangleBoundaries(List<Area> areas) {
@@ -1255,19 +1229,6 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         }
     }
 
-
-    private float overlayY(String dimension) {
-        return overlayHeights.getOrDefault(dimension, 64.0f);
-    }
-
-    private static String escapeHtml(String text) {
-        return text
-                .replace("&", "&amp;")
-                .replace("<", "&lt;")
-                .replace(">", "&gt;")
-                .replace("\"", "&quot;")
-                .replace("'", "&#39;");
-    }
 
     @Override
     public void close() {
