@@ -102,8 +102,8 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     // BlueMap distances are measured along the camera view plane in world blocks.
     // This approximates Territory Map's CITY_LABEL_MAX_WINDOW_SIZE / CUSTOM_LABEL_MAX_WINDOW_SIZE (18 * 512 blocks).
     private static final double GLOBAL_MARKER_MAX_DISTANCE = 100_000_000.0;
-    private static final double SETTLEMENT_LABEL_MAX_DISTANCE = 12_288.0;
-    private static final double CUSTOM_LABEL_MAX_DISTANCE = 12_288.0;
+    private static final double SETTLEMENT_LABEL_MAX_DISTANCE = 9_216.0;
+    private static final double CUSTOM_LABEL_MAX_DISTANCE = 9_216.0;
     private static final int MAX_WARS = 10_000;
     private static final int MAX_SECTOR_CHUNKS = 64;
     private static final int MAX_LIVES_ENTRIES = 100_000;
