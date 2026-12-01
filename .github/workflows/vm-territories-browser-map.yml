@@ -72,9 +72,9 @@ jobs:
       - name: Publish direct JAR download
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: bluemap-vm-territories-26.2-build-\${{ github.run_number }}
-          name: BlueMap VM Territories — Fabric 26.2 (build \${{ github.run_number }})
-          target_commitish: \${{ github.sha }}
+          tag_name: bluemap-vm-territories-26.2-build-${{ github.run_number }}
+          name: BlueMap VM Territories — Fabric 26.2 (build ${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
           prerelease: true
           make_latest: false
           generate_release_notes: true
@@ -90,4 +90,4 @@ jobs:
             This release contains the standalone Fabric JAR.
           files: release/BlueMap-VM-Territories-Fabric-26.2.jar
         env:
-          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
