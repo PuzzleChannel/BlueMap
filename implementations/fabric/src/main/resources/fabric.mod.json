@@ -4,7 +4,7 @@
   "version": "${version}",
 
   "name": "BlueMap",
-  "description": "BlueMap 3D browser map with server territory borders, player claims and map labels.",
+  "description": "BlueMap 3D browser map with PuzzleChannel Territory Map CORE/FRONTIER borders, labels and VMWar sectors.",
   "authors": [
     "Blue (TBlueF, Lukas Rieger)"
   ],
@@ -29,5 +29,5 @@
     "fabric-api-base": "*"
   },
 
-  "suggests": { "openpartiesandclaims": "*" }
+  "suggests": { "vmwar": "*", "territorymap": "*" }
 }
