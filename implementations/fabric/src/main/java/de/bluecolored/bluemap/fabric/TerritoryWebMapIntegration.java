@@ -52,6 +52,7 @@ import net.minecraft.world.level.storage.LevelResource;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.function.BiConsumer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.ClosedWatchServiceException;
 import java.nio.file.FileSystems;
@@ -97,14 +98,14 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private final MinecraftServer server;
     private final BlueMapAPI blueMap;
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final Map<String, List<OpenPacTerritoryProvider.Claim>> claimsByDimension = new ConcurrentHashMap<>();
+    private final Map<String, List<ClaimData>> claimsByDimension = new ConcurrentHashMap<>();
     private final Map<String, String> iconUrlsByDimensionAndColor = new HashMap<>();
 
     private volatile TerritorySnapshot territorySnapshot = TerritorySnapshot.empty();
     private volatile Path territoryFile;
     private volatile WatchService watchService;
     private volatile Thread watchThread;
-    private OpenPacTerritoryProvider openPacProvider;
+    private AutoCloseable openPacProvider;
 
     private record Area(int minX, int minZ, int maxX, int maxZ) {
     }
@@ -143,6 +144,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private record ClaimGroupKey(String ownerId, int subConfigIndex, String displayName, int color) {
     }
 
+    private record ClaimData(int chunkX, int chunkZ, String ownerId, int subConfigIndex, String displayName, int color) {
+    }
+
     TerritoryWebMapIntegration(MinecraftServer server, BlueMapAPI blueMap) {
         this.server = Objects.requireNonNull(server);
         this.blueMap = Objects.requireNonNull(blueMap);
@@ -155,8 +159,24 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
         if (FabricLoader.getInstance().isModLoaded("openpartiesandclaims")) {
             try {
-                openPacProvider = new OpenPacTerritoryProvider(server, this::onClaimsUpdated);
-                openPacProvider.start();
+                // Keep OPaC's classes isolated from this class so BlueMap still runs
+                // when OPaC is not installed.
+                Class<?> providerType = Class.forName(
+                        "de.bluecolored.bluemap.fabric.OpenPacTerritoryProvider",
+                        true,
+                        getClass().getClassLoader()
+                );
+                java.lang.reflect.Constructor<?> constructor = providerType.getDeclaredConstructor(
+                        MinecraftServer.class,
+                        BiConsumer.class
+                );
+                constructor.setAccessible(true);
+                BiConsumer<String, List<?>> callback = this::onClaimsUpdated;
+                Object provider = constructor.newInstance(server, callback);
+                java.lang.reflect.Method startMethod = providerType.getDeclaredMethod("start");
+                startMethod.setAccessible(true);
+                startMethod.invoke(provider);
+                openPacProvider = (AutoCloseable) provider;
             } catch (Throwable error) {
                 Logger.global.logError("VM territory map: could not connect to Open Parties and Claims.", error);
                 openPacProvider = null;
@@ -331,10 +351,41 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         return Integer.parseInt(normalized, 16) & 0x00FFFFFF;
     }
 
-    private void onClaimsUpdated(String dimension, List<OpenPacTerritoryProvider.Claim> claims) {
+    private void onClaimsUpdated(String dimension, List<?> rawClaims) {
         if (!running.get()) return;
-        claimsByDimension.put(dimension, claims);
+
+        List<ClaimData> claims = new ArrayList<>(rawClaims.size());
+        for (Object rawClaim : rawClaims) {
+            claims.add(new ClaimData(
+                    recordInt(rawClaim, "chunkX"),
+                    recordInt(rawClaim, "chunkZ"),
+                    recordString(rawClaim, "ownerId"),
+                    recordInt(rawClaim, "subConfigIndex"),
+                    recordString(rawClaim, "displayName"),
+                    recordInt(rawClaim, "color")
+            ));
+        }
+
+        claimsByDimension.put(dimension, List.copyOf(claims));
         renderClaimsForDimension(dimension);
+    }
+
+    private static Object recordValue(Object record, String component) {
+        try {
+            java.lang.reflect.Method accessor = record.getClass().getDeclaredMethod(component);
+            accessor.setAccessible(true);
+            return accessor.invoke(record);
+        } catch (ReflectiveOperationException error) {
+            throw new IllegalStateException("Could not read Open Parties and Claims data component '" + component + "'.", error);
+        }
+    }
+
+    private static int recordInt(Object record, String component) {
+        return ((Number) recordValue(record, component)).intValue();
+    }
+
+    private static String recordString(Object record, String component) {
+        return (String) recordValue(record, component);
     }
 
     private void renderTerritoryMaps() {
@@ -418,9 +469,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private void renderClaimsForDimension(String dimension) {
         if (!running.get()) return;
 
-        List<OpenPacTerritoryProvider.Claim> claims = claimsByDimension.getOrDefault(dimension, List.of());
+        List<ClaimData> claims = claimsByDimension.getOrDefault(dimension, List.of());
         Map<ClaimGroupKey, Set<Cell>> groups = new LinkedHashMap<>();
-        for (OpenPacTerritoryProvider.Claim claim : claims) {
+        for (ClaimData claim : claims) {
             ClaimGroupKey key = new ClaimGroupKey(
                     claim.ownerId(),
                     claim.subConfigIndex(),
@@ -656,7 +707,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         Identifier identifier = Identifier.tryParse(dimension);
         if (identifier != null) {
             ServerLevel level = server.getLevel(ResourceKey.create(Registries.DIMENSION, identifier));
-            if (level != null) return level.getMaxY() + 1.0f;
+            if (level != null) return level.getSeaLevel() + 1.0f;
         }
         return 320.0f;
     }
@@ -694,9 +745,15 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     public void close() {
         if (!running.compareAndSet(true, false)) return;
 
-        OpenPacTerritoryProvider provider = openPacProvider;
+        AutoCloseable provider = openPacProvider;
         openPacProvider = null;
-        if (provider != null) provider.close();
+        if (provider != null) {
+            try {
+                provider.close();
+            } catch (Exception error) {
+                Logger.global.logWarning("VM territory map: failed to close the Open Parties and Claims listener: " + error.getMessage());
+            }
+        }
 
         WatchService watcher = watchService;
         watchService = null;
