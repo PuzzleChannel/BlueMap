@@ -1,0 +1,93 @@
+name: Build VM Territories BlueMap (Fabric 26.2)
+
+on:
+  push:
+    branches:
+      - "feature/vm-territories-browser-map"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and build Fabric JAR
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 25
+          cache: gradle
+
+      - name: Run formatting checks and tests
+        run: ./gradlew spotlessCheck test --stacktrace
+
+      - name: Build Fabric release
+        run: ./gradlew :fabric:release --stacktrace
+
+      - name: Prepare standalone JAR
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_JAR="$(find build/release -maxdepth 1 -type f -name 'bluemap-*-fabric.jar' -print -quit)"
+          if [[ -z "$SOURCE_JAR" ]]; then
+            echo "Fabric release JAR was not created. Files in build/release:"
+            find build/release -maxdepth 2 -type f -print || true
+            exit 1
+          fi
+          mkdir -p build/vm-territories-release
+          cp "$SOURCE_JAR" build/vm-territories-release/BlueMap-VM-Territories-Fabric-26.2.jar
+          echo "Built JAR: $SOURCE_JAR"
+
+      - name: Upload JAR artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: BlueMap-VM-Territories-Fabric-26.2
+          path: build/vm-territories-release/BlueMap-VM-Territories-Fabric-26.2.jar
+          if-no-files-found: error
+          retention-days: 30
+
+  publish:
+    name: Attach standalone JAR to GitHub Release
+    needs: build
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built JAR
+        uses: actions/download-artifact@v8
+        with:
+          name: BlueMap-VM-Territories-Fabric-26.2
+          path: release
+
+      - name: Publish direct JAR download
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: bluemap-vm-territories-26.2-build-\${{ github.run_number }}
+          name: BlueMap VM Territories — Fabric 26.2 (build \${{ github.run_number }})
+          target_commitish: \${{ github.sha }}
+          prerelease: true
+          make_latest: false
+          generate_release_notes: true
+          body: |
+            Fabric build for Minecraft 26.2.
+
+            Compatibility:
+            - Territory Map 0.5.14+ (War API v3)
+            - VMWar 1.1.19+
+            - Fabric Loader 0.20.1+
+            - Fabric API 0.161.0+26.2
+
+            This release contains the standalone Fabric JAR.
+          files: release/BlueMap-VM-Territories-Fabric-26.2.jar
+        env:
+          GITHUB_TOKEN: \${{ secrets.GITHUB_TOKEN }}
