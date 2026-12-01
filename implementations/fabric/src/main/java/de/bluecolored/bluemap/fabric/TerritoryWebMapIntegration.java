@@ -729,7 +729,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
                 addAreaMarkers(map, territorySet, "territory:" + territory.id(),
                         territory.name(), territory.areas(), territory.borderColor(),
-                        territory.fillColor(), territory.personal() ? 0.0f : 0.14f, 3, y);
+                        territory.fillColor(), territory.personal() ? 0.0f : 0.32f, 3, y);
 
                 // Personal territories keep their outer border, but the client hides
                 // personal-zone names and does not render their CORE/FRONTIER overlays.
