@@ -39,6 +39,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 
@@ -65,6 +66,8 @@ final class OpenPacTerritoryProvider implements IClaimsManagerListenerAPI, AutoC
     private final Map<Identifier, Map<Long, Claim>> claimsByDimension = new ConcurrentHashMap<>();
     private final Set<Identifier> pendingDimensions = ConcurrentHashMap.newKeySet();
     private final Set<Identifier> pendingDimensionRefreshes = ConcurrentHashMap.newKeySet();
+    private final ConcurrentLinkedQueue<PendingChunkChange> pendingChunkChanges = new ConcurrentLinkedQueue<>();
+    private final AtomicBoolean chunkDrainScheduled = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     private IServerClaimsManagerAPI claimsManager;
@@ -191,9 +194,38 @@ final class OpenPacTerritoryProvider implements IClaimsManagerListenerAPI, AutoC
             return;
         }
 
-        // OPaC normally invokes server-side claim listeners from the server thread.
-        // Keep the off-thread path safe without scheduling one server task per claim.
-        server.execute(() -> applyChunkChange(dimension, chunkX, chunkZ, claim));
+        pendingChunkChanges.add(new PendingChunkChange(dimension, chunkX, chunkZ, claim));
+        scheduleChunkChangeDrain();
+    }
+
+    private void scheduleChunkChangeDrain() {
+        if (closed.get() || !chunkDrainScheduled.compareAndSet(false, true)) return;
+        server.execute(this::drainChunkChanges);
+    }
+
+    private void drainChunkChanges() {
+        if (closed.get()) {
+            pendingChunkChanges.clear();
+            chunkDrainScheduled.set(false);
+            return;
+        }
+
+        // Bound each pass so a large import/transfer cannot monopolize one server tick.
+        int processed = 0;
+        PendingChunkChange change;
+        while (processed < 2048 && (change = pendingChunkChanges.poll()) != null) {
+            applyChunkChange(change.dimension(), change.chunkX(), change.chunkZ(), change.claim());
+            processed++;
+        }
+
+        if (!pendingChunkChanges.isEmpty()) {
+            server.execute(this::drainChunkChanges);
+            return;
+        }
+
+        chunkDrainScheduled.set(false);
+        // Close the race where an event arrives between the final poll and clearing the flag.
+        if (!pendingChunkChanges.isEmpty()) scheduleChunkChangeDrain();
     }
 
     private void applyChunkChange(Identifier dimension, int chunkX, int chunkZ, IPlayerChunkClaimAPI claim) {
@@ -274,6 +306,7 @@ final class OpenPacTerritoryProvider implements IClaimsManagerListenerAPI, AutoC
         if (!closed.compareAndSet(false, true)) return;
         pendingDimensions.clear();
         pendingDimensionRefreshes.clear();
+        pendingChunkChanges.clear();
         claimsByDimension.clear();
         updateListener = null;
         claimsManager = null;
