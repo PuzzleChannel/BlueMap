@@ -25,7 +25,6 @@
 package de.bluecolored.bluemap.fabric;
 
 import com.flowpowered.math.vector.Vector2d;
-import com.flowpowered.math.vector.Vector2i;
 import com.flowpowered.math.vector.Vector3d;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
@@ -936,15 +935,14 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 }
             }
 
+            String warDetail = label + "\\nСектор: " + war.chunks().size() + " чанков"
+                    + "\\nЦель: " + war.targetX() + ", " + war.targetZ();
             POIMarker warMarker = new POIMarker(
                     escapeHtml(label),
                     new Vector3d(((double) war.targetX() + 0.5) * 16.0, y,
-                            ((double) war.targetZ() + 0.5) * 16.0),
-                    colorIcon(map, accent),
-                    new Vector2i(16, 16)
+                            ((double) war.targetZ() + 0.5) * 16.0)
             );
-            warMarker.setDetail(escapeHtml(label + "\nСектор: " + war.chunks().size() + " чанков"
-                    + "\nЦель: " + war.targetX() + ", " + war.targetZ()));
+            warMarker.setDetail(colorLabelHtml(warDetail, accent));
             warMarker.setStyleClasses(List.of("vm-territory-label"));
             warSet.put("war:" + war.id() + ":label", warMarker);
         }
