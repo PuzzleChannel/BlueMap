@@ -310,7 +310,11 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                         int minZ = intValue(area, "minZ", 0);
                         int maxX = intValue(area, "maxX", minX);
                         int maxZ = intValue(area, "maxZ", minZ);
-                        if (minX <= maxX && minZ <= maxZ) {
+                        boolean validCoordinates = Math.abs((long) minX) <= 1_000_000L
+                                && Math.abs((long) maxX) <= 1_000_000L
+                                && Math.abs((long) minZ) <= 1_000_000L
+                                && Math.abs((long) maxZ) <= 1_000_000L;
+                        if (validCoordinates && minX <= maxX && minZ <= maxZ) {
                             areas.add(new Area(minX, minZ, maxX, maxZ));
                         }
                     }
@@ -596,7 +600,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         }
 
         Map<Vertex, List<Edge>> outgoing = new HashMap<>();
-        for (Edge edge : remaining) addEdge(edge, outgoing, remaining);
+        for (Edge edge : remaining) {
+            outgoing.computeIfAbsent(edge.from(), ignored -> new ArrayList<>(2)).add(edge);
+        }
         return traceEdgeSet(outgoing, remaining);
     }
 
@@ -715,12 +721,13 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
             double[] center = centerOfBounds(outer.points());
             POIMarker ownerMarker = new POIMarker(
-                    group.displayName(),
+                    escapeHtml(group.displayName()),
                     new Vector3d(center[0] * 16.0, y, center[1] * 16.0),
                     icon,
                     new Vector2i(16, 16)
             );
-            ownerMarker.setDetail("Владелец: " + group.displayName() + "\nЧанков: " + cells.size());
+            ownerMarker.setDetail(escapeHtml("Владелец: " + group.displayName() + "\\nЧанков: " + cells.size()));
+            ownerMarker.setStyleClasses(List.of("vm-territory-label"));
             markerSet.put("claim:" + groupKey + ":name:" + componentIndex, ownerMarker);
 
             componentIndex++;
@@ -887,7 +894,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 .replace("&", "&amp;")
                 .replace("<", "&lt;")
                 .replace(">", "&gt;")
-                .replace("\\\"", "&quot;")
+                .replace("\"", "&quot;")
                 .replace("'", "&#39;");
     }
 
