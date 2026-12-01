@@ -462,12 +462,13 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 if (!label.dimension().equals(dimension)) continue;
                 String icon = colorIcon(map, label.color());
                 POIMarker marker = new POIMarker(
-                        label.text(),
+                        escapeHtml(label.text()),
                         new Vector3d(label.x(), y, label.z()),
                         icon,
                         new Vector2i(16, 16)
                 );
-                marker.setDetail(label.text());
+                marker.setDetail(escapeHtml(label.text()));
+                marker.setStyleClasses(List.of("vm-territory-label"));
                 labelSet.put("label:" + label.id(), marker);
             }
         }
@@ -498,7 +499,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         Ring largestOuter = null;
         int componentIndex = 0;
         for (Ring outer : outerRings) {
-            ShapeMarker marker = new ShapeMarker(territory.name(), toShape(outer), y);
+            ShapeMarker marker = new ShapeMarker(escapeHtml(territory.name()), toShape(outer), y);
             marker.setColors(
                     new Color(territory.borderColor(), 1.0f),
                     new Color(territory.fillColor(), 0.20f)
@@ -521,12 +522,13 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         if (largestOuter != null && !territory.name().isBlank()) {
             double[] center = centerOfBounds(largestOuter.points());
             POIMarker name = new POIMarker(
-                    territory.name(),
+                    escapeHtml(territory.name()),
                     new Vector3d(center[0] * 16.0, y, center[1] * 16.0),
                     colorIcon(map, territory.borderColor()),
                     new Vector2i(16, 16)
             );
-            name.setDetail(territory.name());
+            name.setDetail(escapeHtml(territory.name()));
+            name.setStyleClasses(List.of("vm-territory-label"));
             markerSet.put("territory-name:" + territory.id(), name);
         }
     }
@@ -878,6 +880,15 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
     private float overlayY(String dimension) {
         return overlayHeights.getOrDefault(dimension, 64.0f);
+    }
+
+    private static String escapeHtml(String text) {
+        return text
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\\\"", "&quot;")
+                .replace("'", "&#39;");
     }
 
     private String colorIcon(BlueMapMap map, int color) {
