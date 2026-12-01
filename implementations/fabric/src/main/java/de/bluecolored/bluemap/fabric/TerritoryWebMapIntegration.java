@@ -33,6 +33,7 @@ import com.google.gson.JsonParser;
 import de.bluecolored.bluemap.api.BlueMapAPI;
 import de.bluecolored.bluemap.api.BlueMapMap;
 import de.bluecolored.bluemap.api.markers.MarkerSet;
+import de.bluecolored.bluemap.api.markers.HtmlMarker;
 import de.bluecolored.bluemap.api.markers.POIMarker;
 import de.bluecolored.bluemap.api.markers.ShapeMarker;
 import de.bluecolored.bluemap.api.math.Color;
@@ -787,12 +788,15 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 if (territoryLabelCount >= MAX_TERRITORY_LABELS_PER_MAP) break;
                 String label = territoryLabel(territory);
                 double[] center = territoryLabelCenter(territory);
-                POIMarker marker = new POIMarker(
+                int fontSize = territoryLabelFontSize(territory, label);
+                if (fontSize <= 0) continue;
+
+                HtmlMarker marker = new HtmlMarker(
                         escapeHtml(label),
-                        new Vector3d(center[0], y, center[1])
+                        new Vector3d(center[0], y, center[1]),
+                        territoryTextHtml(label, territoryLabelColor(territory), fontSize)
                 );
-                marker.setDetail(colorLabelHtml(label, territoryLabelColor(territory)));
-                marker.setStyleClasses(List.of("vm-territory-label"));
+                marker.setStyleClasses(List.of("vm-territory-text-label"));
                 marker.setMinDistance(1.0);
                 if ("CITY".equals(territory.type()) || "CAPITAL".equals(territory.type())) {
                     // Country labels remain visible at every zoom; settlement names fade out
@@ -881,6 +885,43 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             }
             markerSet.put(markerPrefix + ":" + index++, marker);
         }
+    }
+
+    /**
+     * Computes a readable screen-space label size from the territory's largest
+     * contiguous rectangle. Very small claims are intentionally left unlabeled
+     * rather than drawing text outside their borders.
+     */
+    private static int territoryLabelFontSize(TerritoryData territory, String label) {
+        long shortestSideBlocks = 0L;
+        for (Area area : territory.areas()) {
+            long widthBlocks = ((long) area.maxX() - area.minX() + 1L) * 16L;
+            long depthBlocks = ((long) area.maxZ() - area.minZ() + 1L) * 16L;
+            shortestSideBlocks = Math.max(shortestSideBlocks, Math.min(widthBlocks, depthBlocks));
+        }
+
+        if (shortestSideBlocks <= 0L || label == null || label.isBlank()) return 0;
+        double estimatedTextWidthPerFontPixel = Math.max(4.0, label.length() * 0.80);
+        double fittingFontSize = shortestSideBlocks / estimatedTextWidthPerFontPixel;
+        if (fittingFontSize < 7.0) return 0;
+        return (int) Math.max(7.0, Math.min(24.0, Math.floor(fittingFontSize)));
+    }
+
+    /**
+     * HTML map text is anchored at the territory center instead of using a POI
+     * label bubble. Explicit no-wrap rules prevent the browser from stacking
+     * Cyrillic characters vertically when the marker's default width is narrow.
+     */
+    private static String territoryTextHtml(String text, int color, int fontSize) {
+        String safeColor = String.format("%06X", color & 0x00FFFFFF);
+        return "<div style=\\"display:inline-block;position:relative;transform:translate(-50%,-50%);"
+                + "white-space:nowrap;overflow:visible;word-break:keep-all;overflow-wrap:normal;"
+                + "writing-mode:horizontal-tb;text-align:center;line-height:1;font-family:Arial,sans-serif;"
+                + "font-size:" + fontSize + "px;font-weight:800;letter-spacing:0.02em;"
+                + "color:#" + safeColor + ";text-shadow:0 1px 3px #000,0 0 5px #000;"
+                + "pointer-events:none;user-select:none;\\">"
+                + escapeHtml(text)
+                + "</div>";
     }
 
     private static int territoryLabelRank(String type) {
