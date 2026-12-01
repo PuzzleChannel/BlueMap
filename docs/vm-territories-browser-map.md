@@ -17,7 +17,7 @@ BlueMap uses Fabric's ObjectShare API to read `territorymap:war_api_v3:revision`
 
 - **Территории** — every territory's outer contour and fill, using the configured fill and border colors. Personal territory outlines remain visible, while their fills/names are hidden like the in-game renderer.
 - **CORE — защищённое ядро** — separate cyan contours from `coreAreas`.
-- **FRONTIER — пограничные зоны** — separate side-colored contours from `frontierAreas`; personal player sub-zones are excluded from this layer.
+- **FRONTIER — пограничные зоны** — separate side-colored contours from `frontierAreas`; unaffiliated `vmwp_` personal territories are excluded, while team-linked PLAYER frontier zones retain their outlines.
 - **Подписи карты** — territory names and free-form text labels. Country-side names use the same Russian display names as the client (ЕВРОПА, АФРИКА, АЗИЯ); city/capital names and custom label text come from Territory Map.
 - **Войны VMWar** — preparation and active war sectors with a sector outline, attacker/defender names, progress, and target coordinates.
 
