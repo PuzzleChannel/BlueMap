@@ -101,6 +101,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private static final int MAX_CUSTOM_LABELS_PER_MAP = 1_200;
     // BlueMap distances are measured along the camera view plane in world blocks.
     // This approximates Territory Map's CITY_LABEL_MAX_WINDOW_SIZE / CUSTOM_LABEL_MAX_WINDOW_SIZE (18 * 512 blocks).
+    private static final double GLOBAL_MARKER_MAX_DISTANCE = 100_000_000.0;
     private static final double SETTLEMENT_LABEL_MAX_DISTANCE = 12_288.0;
     private static final double CUSTOM_LABEL_MAX_DISTANCE = 12_288.0;
     private static final int MAX_WARS = 10_000;
@@ -786,11 +787,13 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 );
                 marker.setDetail(colorLabelHtml(label, territoryLabelColor(territory)));
                 marker.setStyleClasses(List.of("vm-territory-label"));
+                marker.setMinDistance(1.0);
                 if ("CITY".equals(territory.type()) || "CAPITAL".equals(territory.type())) {
                     // Country labels remain visible at every zoom; settlement names fade out
                     // at the same broad world-map scale used by TerritoryMapRenderer.
-                    marker.setMinDistance(1.0);
                     marker.setMaxDistance(SETTLEMENT_LABEL_MAX_DISTANCE);
+                } else {
+                    marker.setMaxDistance(GLOBAL_MARKER_MAX_DISTANCE);
                 }
                 labelSet.put("territory-label:" + territory.id(), marker);
                 territoryLabelCount++;
@@ -865,6 +868,8 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             marker.setColors(new Color(borderColor, 1.0f), new Color(fillColor, fillAlpha));
             marker.setLineWidth(lineWidth);
             marker.setDepthTestEnabled(false);
+            marker.setMinDistance(1.0);
+            marker.setMaxDistance(GLOBAL_MARKER_MAX_DISTANCE);
             for (Ring hole : holeRings) {
                 if (contains(outer.points(), hole.points().getFirst())) marker.getHoles().add(toShape(hole));
             }
@@ -977,6 +982,8 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                     border.setColors(new Color(attackerColor, 1.0f), new Color(accent, 0.16f));
                     border.setLineWidth(4);
                     border.setDepthTestEnabled(false);
+                    border.setMinDistance(1.0);
+                    border.setMaxDistance(GLOBAL_MARKER_MAX_DISTANCE);
                     for (Ring hole : holeRings) {
                         if (contains(outer.points(), hole.points().getFirst())) border.getHoles().add(toShape(hole));
                     }
@@ -993,6 +1000,8 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             );
             warMarker.setDetail(colorLabelHtml(warDetail, accent));
             warMarker.setStyleClasses(List.of("vm-territory-label"));
+            warMarker.setMinDistance(1.0);
+            warMarker.setMaxDistance(GLOBAL_MARKER_MAX_DISTANCE);
             warSet.put("war:" + war.id() + ":label", warMarker);
         }
     }
