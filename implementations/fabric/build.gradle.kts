@@ -5,9 +5,6 @@ plugins {
     alias ( libs.plugins.loom )
 }
 
-repositories {
-    maven { url = uri("https://api.modrinth.com/maven") }
-}
 
 val supportedMinecraftVersions = listOf("26.2")
 
