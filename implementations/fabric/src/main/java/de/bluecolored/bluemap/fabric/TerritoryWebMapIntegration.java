@@ -223,12 +223,18 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 .resolve("data").resolve("vmwar").resolve("wars.dat");
 
         loadTerritoryFile();
-        loadWarFile();
         connectTerritoryWarApi();
         startTerritoryFileWatcher();
-        startWarFileWatcher();
+
+        if (FabricLoader.getInstance().isModLoaded("vmwar")) {
+            loadWarFile();
+            startWarFileWatcher();
+        } else {
+            Logger.global.logInfo("VMWar is not installed; skipping the VMWar war overlay.");
+        }
+
         scheduleTerritoryRender();
-        scheduleWarRender();
+        if (FabricLoader.getInstance().isModLoaded("vmwar")) scheduleWarRender();
 
         Logger.global.logInfo("BlueMap VM integration enabled. Territory Map API v3: "
                 + (apiRevisionSupplier != null) + "; VMWar data: " + warFile);
