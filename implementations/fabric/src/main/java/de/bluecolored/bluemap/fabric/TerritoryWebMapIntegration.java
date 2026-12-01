@@ -294,8 +294,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 if (line.isBlank()) continue;
                 try {
                     String[] fields = line.split("\\|", -1);
-                    // WarData.toStorageLine stores the sector as field 19 (zero-based).
-                    if (fields.length < 20) continue;
+                    // Older WarData versions stored only the target chunk; current versions
+                    // append the full conquest sector in field 19 (zero-based).
+                    if (fields.length < 12) continue;
 
                     String state = fields[6];
                     if (!"ACTIVE".equals(state) && !"PREPARING".equals(state)) continue;
@@ -303,8 +304,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                     String dimension = decodeBase64(fields[3]);
                     int targetX = Integer.parseInt(fields[4]);
                     int targetZ = Integer.parseInt(fields[5]);
+                    if (Math.abs((long) targetX) > 1_000_000L || Math.abs((long) targetZ) > 1_000_000L) continue;
                     double progress = Math.max(0.0, Math.min(100.0, Double.parseDouble(fields[7])));
-                    String sector = decodeBase64(fields[19]);
+                    String sector = fields.length >= 20 ? decodeBase64(fields[19]) : "";
 
                     Set<Cell> chunks = new HashSet<>();
                     for (String item : sector.split(";")) {
@@ -316,9 +318,10 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                         if (Math.abs((long) x) <= 1_000_000L && Math.abs((long) z) <= 1_000_000L) {
                             chunks.add(new Cell(x, z));
                         }
-                        if (chunks.size() > 200_000) break;
+                        if (chunks.size() >= 200_000) break;
                     }
-                    if (!dimension.isBlank() && !chunks.isEmpty()) {
+                    if (chunks.isEmpty()) chunks.add(new Cell(targetX, targetZ));
+                    if (!dimension.isBlank()) {
                         result.add(new WarOverlay(fields[0], dimension, state, progress, targetX, targetZ, Set.copyOf(chunks)));
                     }
                 } catch (RuntimeException malformedLine) {
@@ -540,7 +543,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private void cacheOverlayHeights() {
         for (ServerLevel level : server.getAllLevels()) {
             String dimension = level.dimension().identifier().toString();
-            overlayHeights.put(dimension, level.getSeaLevel() + 1.0f);
+            overlayHeights.put(dimension, level.getMaxY() + 1.0f);
         }
     }
 
