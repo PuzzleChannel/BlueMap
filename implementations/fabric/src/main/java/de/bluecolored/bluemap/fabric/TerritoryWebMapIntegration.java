@@ -72,7 +72,11 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static java.nio.file.StandardWatchEventKinds.ENTRY_CREATE;
 import static java.nio.file.StandardWatchEventKinds.ENTRY_DELETE;
@@ -100,6 +104,15 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private final AtomicBoolean running = new AtomicBoolean(false);
     private final Map<String, List<ClaimData>> claimsByDimension = new ConcurrentHashMap<>();
     private final Map<String, String> iconUrlsByDimensionAndColor = new HashMap<>();
+    private final Map<String, Float> overlayHeights = new ConcurrentHashMap<>();
+    private final Map<String, AtomicLong> claimRevisions = new ConcurrentHashMap<>();
+    private final Set<String> pendingClaimRenders = ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean pendingTerritoryRender = new AtomicBoolean(false);
+    private final ExecutorService markerRenderer = Executors.newSingleThreadExecutor(task -> {
+        Thread thread = new Thread(task, "BlueMap-VM-Territory-Renderer");
+        thread.setDaemon(true);
+        return thread;
+    });
 
     private volatile TerritorySnapshot territorySnapshot = TerritorySnapshot.empty();
     private volatile Path territoryFile;
@@ -155,6 +168,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     void start() {
         if (!running.compareAndSet(false, true)) return;
 
+        cacheOverlayHeights();
         startTerritoryFileWatcher();
 
         if (FabricLoader.getInstance().isModLoaded("openpartiesandclaims")) {
@@ -185,9 +199,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             Logger.global.logInfo("VM territory map: Open Parties and Claims is not installed; custom territories and labels will still be shown.");
         }
 
-        renderTerritoryMaps();
+        scheduleTerritoryRender();
         for (String dimension : claimsByDimension.keySet()) {
-            renderClaimsForDimension(dimension);
+            scheduleClaimsRender(dimension);
         }
 
         Logger.global.logInfo("VM territory map integration enabled.");
@@ -238,7 +252,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                     server.execute(() -> {
                         if (!running.get()) return;
                         territorySnapshot = parsed;
-                        renderTerritoryMaps();
+                        scheduleTerritoryRender();
                     });
                 }
             } catch (InterruptedException interrupted) {
@@ -367,7 +381,8 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         }
 
         claimsByDimension.put(dimension, List.copyOf(claims));
-        renderClaimsForDimension(dimension);
+        claimRevisions.computeIfAbsent(dimension, ignored -> new AtomicLong()).incrementAndGet();
+        scheduleClaimsRender(dimension);
     }
 
     private static Object recordValue(Object record, String component) {
@@ -386,6 +401,45 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
     private static String recordString(Object record, String component) {
         return (String) recordValue(record, component);
+    }
+
+    private void cacheOverlayHeights() {
+        for (ServerLevel level : server.getAllLevels()) {
+            String dimension = level.dimension().identifier().toString();
+            overlayHeights.put(dimension, level.getSeaLevel() + 1.0f);
+        }
+    }
+
+    private void scheduleTerritoryRender() {
+        if (!running.get() || !pendingTerritoryRender.compareAndSet(false, true)) return;
+        try {
+            markerRenderer.execute(() -> {
+                pendingTerritoryRender.set(false);
+                if (running.get()) renderTerritoryMaps();
+            });
+        } catch (RejectedExecutionException ignored) {
+            pendingTerritoryRender.set(false);
+        }
+    }
+
+    private void scheduleClaimsRender(String dimension) {
+        if (!running.get() || !pendingClaimRenders.add(dimension)) return;
+        try {
+            markerRenderer.execute(() -> {
+                long revision = claimRevisions.computeIfAbsent(dimension, ignored -> new AtomicLong()).get();
+                try {
+                    if (running.get()) renderClaimsForDimension(dimension);
+                } finally {
+                    pendingClaimRenders.remove(dimension);
+                    long latestRevision = claimRevisions.get(dimension).get();
+                    if (running.get() && latestRevision != revision) {
+                        scheduleClaimsRender(dimension);
+                    }
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            pendingClaimRenders.remove(dimension);
+        }
     }
 
     private void renderTerritoryMaps() {
@@ -709,12 +763,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     }
 
     private float overlayY(String dimension) {
-        Identifier identifier = Identifier.tryParse(dimension);
-        if (identifier != null) {
-            ServerLevel level = server.getLevel(ResourceKey.create(Registries.DIMENSION, identifier));
-            if (level != null) return level.getSeaLevel() + 1.0f;
-        }
-        return 320.0f;
+        return overlayHeights.getOrDefault(dimension, 64.0f);
     }
 
     private String colorIcon(BlueMapMap map, int color) {
@@ -773,6 +822,10 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         watchThread = null;
         if (thread != null) thread.interrupt();
         claimsByDimension.clear();
+        overlayHeights.clear();
+        claimRevisions.clear();
+        pendingClaimRenders.clear();
         iconUrlsByDimensionAndColor.clear();
+        markerRenderer.shutdownNow();
     }
 }
