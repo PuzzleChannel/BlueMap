@@ -91,6 +91,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private static final String TERRITORY_MARKERS_ID = "vm-territories";
     private static final String CLAIM_MARKERS_ID = "vm-player-claims";
     private static final String LABEL_MARKERS_ID = "vm-map-labels";
+    private static final String WAR_MARKERS_ID = "vm-active-wars";
     private static final long MAX_TERRITORY_FILE_BYTES = 128L * 1024L * 1024L;
     private static final int MAX_BOUNDARY_EDGES = 600_000;
 
@@ -100,6 +101,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private final Map<String, List<ClaimData>> claimsByDimension = new ConcurrentHashMap<>();
     private final Map<String, String> iconUrlsByDimensionAndColor = new HashMap<>();
     private final Map<String, Float> overlayHeights = new ConcurrentHashMap<>();
+    private final AtomicBoolean pendingWarRender = new AtomicBoolean(false);
     private final Map<String, AtomicLong> claimRevisions = new ConcurrentHashMap<>();
     private final Set<String> pendingClaimRenders = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean pendingTerritoryRender = new AtomicBoolean(false);
@@ -111,6 +113,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
     private volatile TerritorySnapshot territorySnapshot = TerritorySnapshot.empty();
     private volatile Path territoryFile;
+    private volatile Path warFile;
+    private volatile WatchService warWatchService;
+    private volatile Thread warWatchThread;
     private volatile WatchService watchService;
     private volatile Thread watchThread;
     private AutoCloseable openPacProvider;
@@ -155,6 +160,17 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private record ClaimData(int chunkX, int chunkZ, String ownerId, int subConfigIndex, String displayName, int color) {
     }
 
+    private record WarOverlay(
+            String id,
+            String dimension,
+            String state,
+            double progress,
+            int targetX,
+            int targetZ,
+            Set<Cell> chunks
+    ) {
+    }
+
     TerritoryWebMapIntegration(MinecraftServer server, BlueMapAPI blueMap) {
         this.server = Objects.requireNonNull(server);
         this.blueMap = Objects.requireNonNull(blueMap);
@@ -165,6 +181,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
         cacheOverlayHeights();
         startTerritoryFileWatcher();
+        startWarFileWatcher();
 
         if (FabricLoader.getInstance().isModLoaded("openpartiesandclaims")) {
             try {
@@ -200,6 +217,123 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         }
 
         Logger.global.logInfo("VM territory map integration enabled.");
+    }
+
+    private void startWarFileWatcher() {
+        Path warDirectory = server.getWorldPath(LevelResource.ROOT)
+                .resolve("customclaims")
+                .resolve("war");
+        warFile = warDirectory.resolve("active-wars.dat");
+
+        try {
+            Files.createDirectories(warDirectory);
+            loadWarFile();
+            warWatchService = FileSystems.getDefault().newWatchService();
+            warDirectory.register(warWatchService, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE);
+            warWatchThread = new Thread(this::watchWarFile, "BlueMap-VM-War-File-Watcher");
+            warWatchThread.setDaemon(true);
+            warWatchThread.start();
+        } catch (IOException error) {
+            Logger.global.logError("VM territory map: failed to watch " + warFile, error);
+        }
+    }
+
+    private void watchWarFile() {
+        while (running.get()) {
+            try {
+                WatchKey key = warWatchService.take();
+                boolean changed = false;
+                for (var event : key.pollEvents()) {
+                    Object context = event.context();
+                    if (context instanceof Path changedPath && changedPath.getFileName().equals(warFile.getFileName())) {
+                        changed = true;
+                    }
+                }
+                if (!key.reset()) break;
+                if (!changed) continue;
+
+                // WarStorage writes the complete list in one operation. Debounce the
+                // filesystem event so a partially written line is never rendered.
+                Thread.sleep(120L);
+                List<WarOverlay> parsed = readWarFile();
+                if (parsed != null) {
+                    server.execute(() -> {
+                        if (!running.get()) return;
+                        warSnapshot = parsed;
+                        scheduleWarRender();
+                    });
+                }
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (ClosedWatchServiceException closed) {
+                break;
+            } catch (Throwable error) {
+                if (running.get()) Logger.global.logError("VM territory map: error while watching active wars.", error);
+            }
+        }
+    }
+
+    private volatile List<WarOverlay> warSnapshot = List.of();
+
+    private void loadWarFile() {
+        List<WarOverlay> parsed = readWarFile();
+        if (parsed != null) warSnapshot = parsed;
+    }
+
+    private List<WarOverlay> readWarFile() {
+        Path file = warFile;
+        if (file == null || !Files.exists(file)) return List.of();
+
+        try {
+            long bytes = Files.size(file);
+            if (bytes > 64L * 1024L * 1024L) throw new IOException("Active wars file exceeds the 64 MiB safety limit.");
+            List<WarOverlay> result = new ArrayList<>();
+            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+                if (line.isBlank()) continue;
+                try {
+                    String[] fields = line.split("\\\\|", -1);
+                    // WarData.toStorageLine stores the sector as field 19 (zero-based).
+                    if (fields.length < 20) continue;
+
+                    String state = fields[6];
+                    if (!"ACTIVE".equals(state) && !"PREPARING".equals(state)) continue;
+
+                    String dimension = decodeBase64(fields[3]);
+                    int targetX = Integer.parseInt(fields[4]);
+                    int targetZ = Integer.parseInt(fields[5]);
+                    double progress = Math.max(0.0, Math.min(100.0, Double.parseDouble(fields[7])));
+                    String sector = decodeBase64(fields[19]);
+
+                    Set<Cell> chunks = new HashSet<>();
+                    for (String item : sector.split(";")) {
+                        if (item.isBlank()) continue;
+                        String[] coordinates = item.split(",", 2);
+                        if (coordinates.length != 2) continue;
+                        int x = Integer.parseInt(coordinates[0]);
+                        int z = Integer.parseInt(coordinates[1]);
+                        if (Math.abs((long) x) <= 1_000_000L && Math.abs((long) z) <= 1_000_000L) {
+                            chunks.add(new Cell(x, z));
+                        }
+                        if (chunks.size() > 200_000) break;
+                    }
+                    if (!dimension.isBlank() && !chunks.isEmpty()) {
+                        result.add(new WarOverlay(fields[0], dimension, state, progress, targetX, targetZ, Set.copyOf(chunks)));
+                    }
+                } catch (RuntimeException malformedLine) {
+                    Logger.global.logWarning("VM territory map: skipped one malformed active-war entry.");
+                }
+            }
+            return List.copyOf(result);
+        } catch (IOException error) {
+            Logger.global.logError("VM territory map: could not read " + file + "; keeping the last valid war snapshot.", error);
+            return null;
+        }
+    }
+
+    private static String decodeBase64(String value) {
+        if (value == null || value.isBlank()) return "";
+        return new String(java.util.Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8);
     }
 
     private void startTerritoryFileWatcher() {
@@ -440,6 +574,78 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             });
         } catch (RejectedExecutionException ignored) {
             pendingClaimRenders.remove(dimension);
+        }
+    }
+
+    private void scheduleWarRender() {
+        if (!running.get() || !pendingWarRender.compareAndSet(false, true)) return;
+        try {
+            markerRenderer.execute(() -> {
+                pendingWarRender.set(false);
+                if (running.get()) renderWarMaps();
+            });
+        } catch (RejectedExecutionException ignored) {
+            pendingWarRender.set(false);
+        }
+    }
+
+    private void renderWarMaps() {
+        if (!running.get()) return;
+        List<WarOverlay> wars = warSnapshot;
+        for (BlueMapMap map : blueMap.getMaps()) {
+            String dimension = dimensionFromWorldId(map.getWorld().getId());
+            MarkerSet warSet = markerSet(map, WAR_MARKERS_ID, "Войны");
+            warSet.getMarkers().clear();
+
+            float y = overlayY(dimension);
+            for (WarOverlay war : wars) {
+                if (!war.dimension().equals(dimension)) continue;
+
+                List<Ring> rings = traceCellBoundaries(war.chunks());
+                if (rings.isEmpty()) continue;
+
+                List<Ring> outerRings = new ArrayList<>();
+                List<Ring> holeRings = new ArrayList<>();
+                for (Ring ring : rings) {
+                    if (ring.signedArea() >= 0.0) outerRings.add(ring);
+                    else holeRings.add(ring);
+                }
+                if (outerRings.isEmpty() && !holeRings.isEmpty()) {
+                    Ring largest = holeRings.stream()
+                            .max(Comparator.comparingDouble(r -> Math.abs(r.signedArea())))
+                            .orElseThrow();
+                    outerRings.add(new Ring(largest.points(), Math.abs(largest.signedArea())));
+                    holeRings.remove(largest);
+                }
+
+                int color = "ACTIVE".equals(war.state()) ? 0xFF3B30 : 0xFFB020;
+                String phase = "ACTIVE".equals(war.state()) ? "АКТИВНАЯ ВОЙНА" : "ПОДГОТОВКА К ВОЙНЕ";
+                String label = phase + " · " + Math.round(war.progress()) + "%";
+                int component = 0;
+                for (Ring outer : outerRings) {
+                    ShapeMarker border = new ShapeMarker(label, toShape(outer), y);
+                    border.setColors(new Color(color, 1.0f), new Color(color, 0.24f));
+                    border.setLineWidth(4);
+                    border.setDepthTestEnabled(false);
+                    for (Ring hole : holeRings) {
+                        if (contains(outer.points(), hole.points().getFirst())) border.getHoles().add(toShape(hole));
+                    }
+                    warSet.put("war:" + war.id() + ":sector:" + component++, border);
+                }
+
+                double targetX = ((double) war.targetX() + 0.5) * 16.0;
+                double targetZ = ((double) war.targetZ() + 0.5) * 16.0;
+                POIMarker warLabel = new POIMarker(
+                        escapeHtml(label),
+                        new Vector3d(targetX, y, targetZ),
+                        colorIcon(map, color),
+                        new Vector2i(16, 16)
+                );
+                warLabel.setDetail(escapeHtml(label + "\\nЧанков в секторе: " + war.chunks().size()
+                        + "\\nЦель: " + war.targetX() + ", " + war.targetZ()));
+                warLabel.setStyleClasses(List.of("vm-territory-label"));
+                warSet.put("war:" + war.id() + ":label", warLabel);
+            }
         }
     }
 
@@ -941,6 +1147,18 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             }
         }
 
+        WatchService warWatcher = warWatchService;
+        warWatchService = null;
+        if (warWatcher != null) {
+            try {
+                warWatcher.close();
+            } catch (IOException ignored) {
+            }
+        }
+        Thread warThread = warWatchThread;
+        warWatchThread = null;
+        if (warThread != null) warThread.interrupt();
+
         WatchService watcher = watchService;
         watchService = null;
         if (watcher != null) {
@@ -955,6 +1173,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         if (thread != null) thread.interrupt();
         claimsByDimension.clear();
         overlayHeights.clear();
+        warSnapshot = List.of();
         claimRevisions.clear();
         pendingClaimRenders.clear();
         markerRenderer.shutdownNow();
