@@ -426,9 +426,11 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                     if (running.get()) renderClaimsForDimension(dimension);
                 } finally {
                     pendingClaimRenders.remove(dimension);
-                    long latestRevision = claimRevisions.get(dimension).get();
-                    if (running.get() && latestRevision != revision) {
-                        scheduleClaimsRender(dimension);
+                    if (running.get()) {
+                        AtomicLong latestRevision = claimRevisions.get(dimension);
+                        if (latestRevision != null && latestRevision.get() != revision) {
+                            scheduleClaimsRender(dimension);
+                        }
                     }
                 }
             });
