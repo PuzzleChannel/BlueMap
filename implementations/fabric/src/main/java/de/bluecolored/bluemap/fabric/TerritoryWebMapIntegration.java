@@ -226,15 +226,15 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         connectTerritoryWarApi();
         startTerritoryFileWatcher();
 
-        if (FabricLoader.getInstance().isModLoaded("vmwar")) {
-            loadWarFile();
+        boolean vmWarLoaded = FabricLoader.getInstance().isModLoaded("vmwar");
+        if (vmWarLoaded) {
             startWarFileWatcher();
         } else {
             Logger.global.logInfo("VMWar is not installed; skipping the VMWar war overlay.");
         }
 
         scheduleTerritoryRender();
-        if (FabricLoader.getInstance().isModLoaded("vmwar")) scheduleWarRender();
+        scheduleWarRender();
 
         Logger.global.logInfo("BlueMap VM integration enabled. Territory Map API v3: "
                 + (apiRevisionSupplier != null) + "; VMWar data: " + warFile);
@@ -997,8 +997,8 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 }
             }
 
-            String warDetail = label + "\\nСектор: " + war.chunks().size() + " чанков"
-                    + "\\nЦель: " + war.targetX() + ", " + war.targetZ();
+            String warDetail = label + "\nСектор: " + war.chunks().size() + " чанков"
+                    + "\nЦель: " + war.targetX() + ", " + war.targetZ();
             POIMarker warMarker = new POIMarker(
                     escapeHtml(label),
                     new Vector3d(((double) war.targetX() + 0.5) * 16.0, y,
