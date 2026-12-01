@@ -118,7 +118,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private volatile Thread warWatchThread;
     private volatile WatchService watchService;
     private volatile Thread watchThread;
-    private AutoCloseable openPacProvider;
+    private Object openPacProvider;
 
     private record Area(int minX, int minZ, int maxX, int maxZ) {
     }
@@ -192,17 +192,14 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                         true,
                         getClass().getClassLoader()
                 );
-                java.lang.reflect.Constructor<?> constructor = providerType.getDeclaredConstructor(
+                BiConsumer<String, List<?>> callback = this::onClaimsUpdated;
+                java.lang.reflect.Method acquireMethod = providerType.getDeclaredMethod(
+                        "acquire",
                         MinecraftServer.class,
                         BiConsumer.class
                 );
-                constructor.setAccessible(true);
-                BiConsumer<String, List<?>> callback = this::onClaimsUpdated;
-                Object provider = constructor.newInstance(server, callback);
-                java.lang.reflect.Method startMethod = providerType.getDeclaredMethod("start");
-                startMethod.setAccessible(true);
-                startMethod.invoke(provider);
-                openPacProvider = (AutoCloseable) provider;
+                acquireMethod.setAccessible(true);
+                openPacProvider = acquireMethod.invoke(null, server, callback);
             } catch (Throwable error) {
                 Logger.global.logError("VM territory map: could not connect to Open Parties and Claims.", error);
                 openPacProvider = null;
@@ -1141,13 +1138,15 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     public void close() {
         if (!running.compareAndSet(true, false)) return;
 
-        AutoCloseable provider = openPacProvider;
+        Object provider = openPacProvider;
         openPacProvider = null;
         if (provider != null) {
             try {
-                provider.close();
-            } catch (Exception error) {
-                Logger.global.logWarning("VM territory map: failed to close the Open Parties and Claims listener: " + error.getMessage());
+                java.lang.reflect.Method releaseMethod = provider.getClass().getDeclaredMethod("release");
+                releaseMethod.setAccessible(true);
+                releaseMethod.invoke(provider);
+            } catch (ReflectiveOperationException error) {
+                Logger.global.logWarning("VM territory map: failed to detach the Open Parties and Claims callback: " + error.getMessage());
             }
         }
 
