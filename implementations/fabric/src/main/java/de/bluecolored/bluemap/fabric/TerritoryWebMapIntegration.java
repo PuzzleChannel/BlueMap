@@ -731,6 +731,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
             float y = overlayY(dimension);
             List<TerritoryData> territoryLabelCandidates = new ArrayList<>();
+            List<Area> allCoreAreas = new ArrayList<>();
+            Map<Integer, List<Area>> frontierAreasByColor = new LinkedHashMap<>();
+
             for (TerritoryData territory : snapshot.territories()) {
                 if (!territory.dimension().equals(dimension)) continue;
 
@@ -738,19 +741,33 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                         territory.name(), territory.areas(), territory.borderColor(),
                         territory.fillColor(), territory.personal() ? 0.0f : 0.32f, 3, y);
 
-                // vmwp_ personal territories keep only their outer border. Team-linked
-                // PLAYER zones are still real FRONTIER territories and must keep that outline.
-                if (!territory.personal()) {
-                    addAreaMarkers(map, coreSet, "core:" + territory.id(),
-                            territory.name() + " — CORE", territory.coreAreas(),
-                            0x8FD8FF, 0x8FD8FF, 0.0f, 2, y);
-                    addAreaMarkers(map, frontierSet, "frontier:" + territory.id(),
-                            territory.name() + " — FRONTIER", territory.frontierAreas(),
-                            territory.borderColor(), territory.borderColor(), 0.0f, 2, y);
-                    if (!territory.areas().isEmpty() && !territoryLabel(territory).isBlank()) {
-                        territoryLabelCandidates.add(territory);
-                    }
+                if (territory.personal()) continue;
+
+                // Match TerritoryMapRenderer: CORE edges are merged into one cyan layer,
+                // while FRONTIER edges are merged separately for each side colour.
+                allCoreAreas.addAll(territory.coreAreas());
+                if (!territory.frontierAreas().isEmpty()) {
+                    frontierAreasByColor.computeIfAbsent(
+                            territory.borderColor() & 0x00FFFFFF,
+                            ignored -> new ArrayList<>()
+                    ).addAll(territory.frontierAreas());
                 }
+
+                // Player-owned team frontier zones have borders but no territory-name POI.
+                if (!"PLAYER".equals(territory.type())
+                        && !territory.areas().isEmpty()
+                        && !territoryLabel(territory).isBlank()) {
+                    territoryLabelCandidates.add(territory);
+                }
+            }
+
+            addAreaMarkers(map, coreSet, "core:combined", "CORE",
+                    allCoreAreas, 0x8FD8FF, 0x8FD8FF, 0.0f, 2, y);
+
+            for (Map.Entry<Integer, List<Area>> entry : frontierAreasByColor.entrySet()) {
+                String colorKey = String.format("%06X", entry.getKey());
+                addAreaMarkers(map, frontierSet, "frontier:" + colorKey, "FRONTIER",
+                        entry.getValue(), entry.getKey(), entry.getKey(), 0.0f, 2, y);
             }
 
             // Match the client renderer's label priority while keeping every contour.
