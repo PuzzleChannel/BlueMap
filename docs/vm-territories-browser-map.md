@@ -1,44 +1,48 @@
-# VM territory and war overlays
+# PuzzleChannel BlueMap — Territory Map and VMWar integration
 
-This branch keeps the upstream BlueMap browser map and adds server-side overlays for the VM territory system.
+This branch keeps the upstream BlueMap browser map and adds native server-side overlays for the paired PuzzleChannel mods.
 
-## What appears in the browser
+## Exact compatibility targets
 
-The map receives three separate, toggleable marker sets:
+The integration is built around these project branches, not generic claim-provider APIs:
 
-- **Территории сервера** — territories saved by `territory_map`, including their fill and border colors.
-- **Подписи карты** — independent text labels saved by `territory_map`.
-- **Владения игроков** — player/party claims read from the Open Parties and Claims server API. Adjacent claimed chunks are merged into clean outlines, including holes and disconnected areas.
-- **Войны** — preparation and active war sectors read from VMWar's persisted active-war list. Active sectors use a red outline; preparation sectors use an amber outline, with current progress shown as a visible label.
+- `PuzzleChannel/territory_map` — `feature/vmwar-territory-api`, Territory War API v3.
+- `PuzzleChannel/vmwar` — `feature/territory-map-integration`, VMWar 1.1.8.
+- Minecraft 26.2, Java 25, Fabric API 0.161.0+26.2.
+- Fabric Loader 0.20.1 or newer (VMWar 1.1.8 requirement).
 
-The overlay is generated server-side. People viewing the map in a browser do not need Xaero, BlueMap client files, or a client-side territory mod.
+BlueMap uses Fabric's ObjectShare API to read `territorymap:war_api_v3:revision` and `territorymap:war_api_v3:snapshot`. It does not import Territory Map or VMWar implementation classes and does not depend on Open Parties and Claims.
 
-## Data sources
+## Browser map layers
 
-The integration reads the following existing server data; it does not replace either mod's storage:
+- **Территории** — every territory's outer contour and fill, using the configured fill and border colors. Personal territory outlines remain visible, while their fills/names are hidden like the in-game renderer.
+- **CORE — защищённое ядро** — separate cyan contours from `coreAreas`.
+- **FRONTIER — пограничные зоны** — separate side-colored contours from `frontierAreas`; personal player sub-zones are excluded from this layer.
+- **Подписи карты** — territory names and free-form text labels. Country-side names use the same Russian display names as the client (ЕВРОПА, АФРИКА, АЗИЯ); city/capital names and custom label text come from Territory Map.
+- **Войны VMWar** — preparation and active war sectors with a sector outline, attacker/defender names, progress, and target coordinates.
 
-- `<world-root>/data/territorymap/territories.json`
-- `<world-root>/customclaims/war/active-wars.dat`
-- Open Parties and Claims' public server API for player/party chunk claims and their display colors.
+Each layer is a native toggleable BlueMap marker set. The map is rendered on the server; browser visitors do not need Xaero or any client-side territory mod.
 
-The territory and war files are watched for changes. Claim changes are mirrored through the OPaC claims-manager tracker. The browser markers refresh without requiring a restart.
+## Data flow
 
-## Fabric target
+Territory geometry and ownership metadata come from Territory Map's versioned API v3. Fill colors and independent text labels are read from:
 
-The Fabric implementation in this branch targets:
+`<world-root>/data/territorymap/territories.json`
 
-- Minecraft 26.2
-- Fabric Loader 0.19.5
-- Fabric API 0.161.0+26.2
-- Java 25
+War state is read from the exact VMWar 1.1.8 binary format:
 
-Open Parties and Claims is an optional runtime integration for BlueMap itself. Install it on the server to display player/party claims; if it is absent, BlueMap and the custom territory/label overlays continue to work.
+`<world-root>/data/vmwar/wars.dat`
 
-## Installation after a successful release build
+Both files are watched for atomic replacements. Territory API revisions are checked on the server tick (once per second), so edits, captures, team-side synchronization and war progress update the browser markers without a server restart. No world-chunk scan is used to reconstruct territory ownership.
 
-1. Build the Fabric release with `./gradlew :fabric:release` from the repository root, or use the repository's GitHub Actions release artifact.
-2. Install the produced Fabric BlueMap JAR on the server in place of upstream BlueMap.
-3. Keep Open Parties and Claims, VMWar and territory_map installed as usual.
-4. Configure BlueMap's web server and world maps using the normal upstream BlueMap instructions.
+## Build
 
-This branch is under development. The browser overlay has not yet been certified by a successful 26.2 build and an in-game/web-map test.
+From the repository root:
+
+```bash
+./gradlew :fabric:release
+```
+
+Install the resulting Fabric BlueMap JAR on the server alongside the matching `territory_map` and `vmwar` builds. Configure BlueMap's web server and world maps using the normal upstream BlueMap instructions.
+
+This branch is still under development until GitHub Actions reports a successful build and the overlays have been checked against a live 26.2 world.
