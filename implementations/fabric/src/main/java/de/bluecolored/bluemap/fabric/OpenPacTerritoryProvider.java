@@ -64,6 +64,7 @@ final class OpenPacTerritoryProvider implements IClaimsManagerListenerAPI, AutoC
     private volatile BiConsumer<String, List<Claim>> updateListener;
     private final Map<Identifier, Map<Long, Claim>> claimsByDimension = new ConcurrentHashMap<>();
     private final Set<Identifier> pendingDimensions = ConcurrentHashMap.newKeySet();
+    private final Set<Identifier> pendingDimensionRefreshes = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     private IServerClaimsManagerAPI claimsManager;
@@ -185,31 +186,65 @@ final class OpenPacTerritoryProvider implements IClaimsManagerListenerAPI, AutoC
     @Override
     public void onChunkChange(Identifier dimension, int chunkX, int chunkZ, IPlayerChunkClaimAPI claim) {
         if (closed.get()) return;
+        if (server.isSameThread()) {
+            applyChunkChange(dimension, chunkX, chunkZ, claim);
+            return;
+        }
 
-        server.execute(() -> {
-            if (closed.get()) return;
+        // OPaC normally invokes server-side claim listeners from the server thread.
+        // Keep the off-thread path safe without scheduling one server task per claim.
+        server.execute(() -> applyChunkChange(dimension, chunkX, chunkZ, claim));
+    }
 
-            Map<Long, Claim> claims = claimsByDimension.computeIfAbsent(dimension, ignored -> new ConcurrentHashMap<>());
-            long key = chunkKey(chunkX, chunkZ);
-            if (claim == null) {
-                claims.remove(key);
-            } else {
-                claims.put(key, toClaim(dimension, chunkX, chunkZ, claim));
-            }
-            schedulePublish(dimension);
-        });
+    private void applyChunkChange(Identifier dimension, int chunkX, int chunkZ, IPlayerChunkClaimAPI claim) {
+        if (closed.get()) return;
+
+        Map<Long, Claim> claims = claimsByDimension.computeIfAbsent(dimension, ignored -> new ConcurrentHashMap<>());
+        long key = chunkKey(chunkX, chunkZ);
+        if (claim == null) {
+            claims.remove(key);
+        } else {
+            claims.put(key, toClaim(dimension, chunkX, chunkZ, claim));
+        }
+        schedulePublish(dimension);
     }
 
     @Override
     public void onDimensionChange(Identifier dimension) {
-        if (closed.get()) return;
-        server.execute(() -> refreshDimension(dimension));
+        if (closed.get() || !pendingDimensionRefreshes.add(dimension)) return;
+        server.execute(() -> {
+            pendingDimensionRefreshes.remove(dimension);
+            if (!closed.get()) refreshDimension(dimension);
+        });
     }
 
     @Override
     public void onWholeRegionChange(Identifier dimension, int regionX, int regionZ) {
         if (closed.get()) return;
-        server.execute(() -> refreshDimension(dimension));
+        Runnable refresh = () -> refreshRegion(dimension, regionX, regionZ);
+        if (server.isSameThread()) refresh.run();
+        else server.execute(refresh);
+    }
+
+    private void refreshRegion(Identifier dimension, int regionX, int regionZ) {
+        if (closed.get() || claimsManager == null) return;
+
+        IServerDimensionClaimsManagerAPI dimensionManager = claimsManager.getDimension(dimension);
+        Map<Long, Claim> claims = claimsByDimension.computeIfAbsent(dimension, ignored -> new ConcurrentHashMap<>());
+        int baseX = regionX * 32;
+        int baseZ = regionZ * 32;
+
+        // A whole-region notification affects exactly 32x32 chunks. Do not rescan
+        // every region in the dimension for this event.
+        for (int localX = 0; localX < 32; localX++) {
+            for (int localZ = 0; localZ < 32; localZ++) {
+                claims.remove(chunkKey(baseX + localX, baseZ + localZ));
+            }
+        }
+
+        IServerRegionClaimsAPI region = dimensionManager == null ? null : dimensionManager.getRegion(regionX, regionZ);
+        if (region != null) readRegion(dimension, region, claims);
+        schedulePublish(dimension);
     }
 
     private void schedulePublish(Identifier dimension) {
@@ -238,6 +273,7 @@ final class OpenPacTerritoryProvider implements IClaimsManagerListenerAPI, AutoC
     public void close() {
         if (!closed.compareAndSet(false, true)) return;
         pendingDimensions.clear();
+        pendingDimensionRefreshes.clear();
         claimsByDimension.clear();
         updateListener = null;
         claimsManager = null;
