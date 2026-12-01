@@ -6,7 +6,7 @@ plugins {
 }
 
 repositories {
-    maven { url = uri("https://www.cursemaven.com") }
+    maven { url = uri("https://api.modrinth.com/maven") }
 }
 
 val supportedMinecraftVersions = listOf("26.2")
@@ -28,7 +28,7 @@ dependencies {
     implementation ("net.fabricmc:fabric-loader:${fabricLoaderVersion}")
     implementation ("net.fabricmc.fabric-api:fabric-api:${fabricApiVersion}")
     // Optional API integration; the dependency is compile-only and is never bundled.
-    modCompileOnly ("curse.maven:open-parties-and-claims-636608:9927857")
+    modCompileOnly ("maven.modrinth:gF3BGWvG:Z5TkbNzv")
     implementation ( libs.fabric.permissions )
 
     shadowInclude ( libs.bluecommands.brigadier ) {
