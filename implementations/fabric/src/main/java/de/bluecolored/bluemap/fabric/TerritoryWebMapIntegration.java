@@ -772,6 +772,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 if ("CITY".equals(territory.type()) || "CAPITAL".equals(territory.type())) {
                     // Country labels remain visible at every zoom; settlement names fade out
                     // at the same broad world-map scale used by TerritoryMapRenderer.
+                    marker.setMinDistance(1.0);
                     marker.setMaxDistance(SETTLEMENT_LABEL_MAX_DISTANCE);
                 }
                 labelSet.put("territory-label:" + territory.id(), marker);
@@ -787,6 +788,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 );
                 marker.setDetail(colorLabelHtml(label.text(), label.color()));
                 marker.setStyleClasses(List.of("vm-territory-label"));
+                marker.setMinDistance(1.0);
                 marker.setMaxDistance(CUSTOM_LABEL_MAX_DISTANCE);
                 labelSet.put("custom-label:" + label.id(), marker);
                 customLabelCount++;
