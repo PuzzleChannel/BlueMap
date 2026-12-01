@@ -6,8 +6,8 @@ This branch keeps the upstream BlueMap browser map and adds native server-side o
 
 The integration is built around these project branches, not generic claim-provider APIs:
 
-- `PuzzleChannel/territory_map` — `feature/vmwar-territory-api`, Territory War API v3.
-- `PuzzleChannel/vmwar` — `feature/territory-map-integration`, VMWar 1.1.8.
+- `PuzzleChannel/territory_map` — `feature/vmwar-territory-api`, Territory Map 0.5.14 / Territory War API v3.
+- `PuzzleChannel/vmwar` — `feature/1.1.12-local-claim-overlay-transfer`, VMWar 1.1.19.
 - Minecraft 26.2, Java 25, Fabric API 0.161.0+26.2.
 - Fabric Loader 0.20.1 or newer (VMWar 1.1.8 requirement).
 
