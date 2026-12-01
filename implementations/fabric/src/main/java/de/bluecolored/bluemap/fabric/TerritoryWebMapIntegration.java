@@ -97,6 +97,8 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private static final long MAX_WARS_FILE_BYTES = 64L * 1024L * 1024L;
     private static final int MAX_TERRITORIES = 20_000;
     private static final int MAX_LABELS = 20_000;
+    private static final int MAX_TERRITORY_LABELS_PER_MAP = 800;
+    private static final int MAX_CUSTOM_LABELS_PER_MAP = 1_200;
     private static final int MAX_WARS = 10_000;
     private static final int MAX_SECTOR_CHUNKS = 64;
     private static final int MAX_LIVES_ENTRIES = 100_000;
@@ -724,6 +726,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             labelSet.getMarkers().clear();
 
             float y = overlayY(dimension);
+            List<TerritoryData> territoryLabelCandidates = new ArrayList<>();
             for (TerritoryData territory : snapshot.territories()) {
                 if (!territory.dimension().equals(dimension)) continue;
 
@@ -740,27 +743,38 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                     addAreaMarkers(map, frontierSet, "frontier:" + territory.id(),
                             territory.name() + " — FRONTIER", territory.frontierAreas(),
                             territory.borderColor(), territory.borderColor(), 0.0f, 2, y);
-                }
-
-                if (!territory.personal() && !"PLAYER".equals(territory.type())
-                        && !territory.areas().isEmpty()) {
-                    String label = territoryLabel(territory);
-                    if (!label.isBlank()) {
-                        double[] center = territoryLabelCenter(territory);
-                        POIMarker marker = new POIMarker(
-                                escapeHtml(label),
-                                new Vector3d(center[0], y, center[1])
-                        );
-                        marker.setDetail(colorLabelHtml(label, territoryLabelColor(territory)));
-                        marker.setStyleClasses(List.of("vm-territory-label"));
-                        labelSet.put("territory-label:" + territory.id(), marker);
+                    if (!territory.areas().isEmpty() && !territoryLabel(territory).isBlank()) {
+                        territoryLabelCandidates.add(territory);
                     }
                 }
             }
 
+            // Match the client renderer's label priority while keeping every contour.
+            territoryLabelCandidates.sort(
+                    Comparator.comparingInt((TerritoryData territory) -> territoryLabelRank(territory.type()))
+                            .thenComparing(
+                                    Comparator.comparingLong((TerritoryData territory) -> territory.areas().stream()
+                                            .mapToLong(Area::chunkCount).sum()).reversed()
+                            )
+            );
+            int territoryLabelCount = 0;
+            for (TerritoryData territory : territoryLabelCandidates) {
+                if (territoryLabelCount >= MAX_TERRITORY_LABELS_PER_MAP) break;
+                String label = territoryLabel(territory);
+                double[] center = territoryLabelCenter(territory);
+                POIMarker marker = new POIMarker(
+                        escapeHtml(label),
+                        new Vector3d(center[0], y, center[1])
+                );
+                marker.setDetail(colorLabelHtml(label, territoryLabelColor(territory)));
+                marker.setStyleClasses(List.of("vm-territory-label"));
+                labelSet.put("territory-label:" + territory.id(), marker);
+                territoryLabelCount++;
+            }
+
             int customLabelCount = 0;
             for (LabelData label : snapshot.labels()) {
-                if (!label.dimension().equals(dimension) || customLabelCount >= 1200) continue;
+                if (!label.dimension().equals(dimension) || customLabelCount >= MAX_CUSTOM_LABELS_PER_MAP) continue;
                 POIMarker marker = new POIMarker(
                         escapeHtml(label.text()),
                         new Vector3d(label.x(), y, label.z())
@@ -830,6 +844,15 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             }
             markerSet.put(markerPrefix + ":" + index++, marker);
         }
+    }
+
+    private static int territoryLabelRank(String type) {
+        return switch (type) {
+            case "COUNTRY" -> 0;
+            case "CAPITAL" -> 1;
+            case "CITY" -> 2;
+            default -> 3;
+        };
     }
 
     private static String territoryLabel(TerritoryData territory) {
