@@ -108,7 +108,12 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private final MinecraftServer server;
     private final BlueMapAPI blueMap;
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final AtomicBoolean pendingRender = new AtomicBoolean(false);
+    private final AtomicBoolean pendingTerritoryRender = new AtomicBoolean(false);
+    private final AtomicBoolean pendingWarRender = new AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicLong territoryRenderRequests = new java.util.concurrent.atomic.AtomicLong();
+    private final java.util.concurrent.atomic.AtomicLong warRenderRequests = new java.util.concurrent.atomic.AtomicLong();
+    private volatile long renderedTerritoryRequest;
+    private volatile long renderedWarRequest;
     private final ExecutorService markerRenderer = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "BlueMap-VM-Territory-Renderer");
         thread.setDaemon(true);
@@ -219,7 +224,8 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         connectTerritoryWarApi();
         startTerritoryFileWatcher();
         startWarFileWatcher();
-        scheduleRender();
+        scheduleTerritoryRender();
+        scheduleWarRender();
 
         Logger.global.logInfo("BlueMap VM integration enabled. Territory Map API v3: "
                 + (apiRevisionSupplier != null) + "; VMWar data: " + warFile);
@@ -287,7 +293,8 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             apiSnapshotJson = json;
             apiAppliedRevision = revision;
             territorySnapshot = merged;
-            scheduleRender();
+            scheduleTerritoryRender();
+            scheduleWarRender();
         } catch (RuntimeException error) {
             Logger.global.logError("Could not refresh Territory Map War API v3 snapshot.", error);
         }
@@ -338,7 +345,8 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                     } else {
                         territorySnapshot = parsed;
                     }
-                    scheduleRender();
+                    scheduleTerritoryRender();
+                    scheduleWarRender();
                 });
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
@@ -552,7 +560,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 server.execute(() -> {
                     if (!running.get()) return;
                     warSnapshot = parsed;
-                    scheduleRender();
+                    scheduleWarRender();
                 });
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
@@ -653,22 +661,59 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         }
     }
 
-    private void scheduleRender() {
-        if (!running.get() || !pendingRender.compareAndSet(false, true)) return;
+    private void scheduleTerritoryRender() {
+        if (!running.get()) return;
+        territoryRenderRequests.incrementAndGet();
+        if (!pendingTerritoryRender.compareAndSet(false, true)) return;
+
         try {
             markerRenderer.execute(() -> {
-                pendingRender.set(false);
-                if (running.get()) renderTerritoryAndWarMarkers();
+                try {
+                    do {
+                        long requested = territoryRenderRequests.get();
+                        if (running.get()) renderTerritoryMarkers();
+                        renderedTerritoryRequest = requested;
+                    } while (running.get() && territoryRenderRequests.get() != renderedTerritoryRequest);
+                } finally {
+                    pendingTerritoryRender.set(false);
+                    if (running.get() && territoryRenderRequests.get() != renderedTerritoryRequest) {
+                        scheduleTerritoryRender();
+                    }
+                }
             });
         } catch (RejectedExecutionException ignored) {
-            pendingRender.set(false);
+            pendingTerritoryRender.set(false);
         }
     }
 
-    private void renderTerritoryAndWarMarkers() {
+    private void scheduleWarRender() {
+        if (!running.get()) return;
+        warRenderRequests.incrementAndGet();
+        if (!pendingWarRender.compareAndSet(false, true)) return;
+
+        try {
+            markerRenderer.execute(() -> {
+                try {
+                    do {
+                        long requested = warRenderRequests.get();
+                        if (running.get()) renderWarMarkers();
+                        renderedWarRequest = requested;
+                    } while (running.get() && warRenderRequests.get() != renderedWarRequest);
+                } finally {
+                    pendingWarRender.set(false);
+                    if (running.get() && warRenderRequests.get() != renderedWarRequest) {
+                        scheduleWarRender();
+                    }
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            pendingWarRender.set(false);
+        }
+    }
+
+    private void renderTerritoryMarkers() {
         if (!running.get()) return;
         TerritorySnapshot snapshot = territorySnapshot;
-        List<WarOverlay> wars = warSnapshot;
 
         for (BlueMapMap map : blueMap.getMaps()) {
             String dimension = dimensionFromWorldId(map.getWorld().getId());
@@ -676,13 +721,11 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             MarkerSet coreSet = markerSet(map, CORE_MARKERS_ID, "CORE — защищённое ядро");
             MarkerSet frontierSet = markerSet(map, FRONTIER_MARKERS_ID, "FRONTIER — пограничные зоны");
             MarkerSet labelSet = markerSet(map, LABEL_MARKERS_ID, "Подписи карты");
-            MarkerSet warSet = markerSet(map, WAR_MARKERS_ID, "Войны VMWar");
 
             territorySet.getMarkers().clear();
             coreSet.getMarkers().clear();
             frontierSet.getMarkers().clear();
             labelSet.getMarkers().clear();
-            warSet.getMarkers().clear();
             iconUrlsByDimensionAndColor.clear();
 
             float y = overlayY(dimension);
@@ -737,7 +780,18 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 customLabelCount++;
             }
 
-            renderWars(map, warSet, wars, snapshot, dimension, y);
+        }
+    }
+
+    private void renderWarMarkers() {
+        if (!running.get()) return;
+        List<WarOverlay> wars = warSnapshot;
+        TerritorySnapshot snapshot = territorySnapshot;
+        for (BlueMapMap map : blueMap.getMaps()) {
+            String dimension = dimensionFromWorldId(map.getWorld().getId());
+            MarkerSet warSet = markerSet(map, WAR_MARKERS_ID, "Войны VMWar");
+            warSet.getMarkers().clear();
+            renderWars(map, warSet, wars, snapshot, dimension, overlayY(dimension));
         }
     }
 
