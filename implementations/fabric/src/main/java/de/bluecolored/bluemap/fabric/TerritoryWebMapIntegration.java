@@ -726,7 +726,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                     icon,
                     new Vector2i(16, 16)
             );
-            ownerMarker.setDetail(escapeHtml("Владелец: " + group.displayName() + "\\nЧанков: " + cells.size()));
+            ownerMarker.setDetail(escapeHtml("Владелец: " + group.displayName() + "\nЧанков: " + cells.size()));
             ownerMarker.setStyleClasses(List.of("vm-territory-label"));
             markerSet.put("claim:" + groupKey + ":name:" + componentIndex, ownerMarker);
 
