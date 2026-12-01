@@ -32,8 +32,8 @@ import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import de.bluecolored.bluemap.api.BlueMapAPI;
 import de.bluecolored.bluemap.api.BlueMapMap;
-import de.bluecolored.bluemap.api.markers.MarkerSet;
 import de.bluecolored.bluemap.api.markers.HtmlMarker;
+import de.bluecolored.bluemap.api.markers.MarkerSet;
 import de.bluecolored.bluemap.api.markers.POIMarker;
 import de.bluecolored.bluemap.api.markers.ShapeMarker;
 import de.bluecolored.bluemap.api.math.Color;
@@ -792,7 +792,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 if (fontSize <= 0) continue;
 
                 HtmlMarker marker = new HtmlMarker(
-                        escapeHtml(label),
+                        label,
                         new Vector3d(center[0], y, center[1]),
                         territoryTextHtml(label, territoryLabelColor(territory), fontSize)
                 );
@@ -914,12 +914,12 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
      */
     private static String territoryTextHtml(String text, int color, int fontSize) {
         String safeColor = String.format("%06X", color & 0x00FFFFFF);
-        return "<div style=\\"display:inline-block;position:relative;transform:translate(-50%,-50%);"
+        return "<div style=\"display:inline-block;position:relative;transform:translate(-50%,-50%);"
                 + "white-space:nowrap;overflow:visible;word-break:keep-all;overflow-wrap:normal;"
                 + "writing-mode:horizontal-tb;text-align:center;line-height:1;font-family:Arial,sans-serif;"
                 + "font-size:" + fontSize + "px;font-weight:800;letter-spacing:0.02em;"
                 + "color:#" + safeColor + ";text-shadow:0 1px 3px #000,0 0 5px #000;"
-                + "pointer-events:none;user-select:none;\\">"
+                + "pointer-events:none;user-select:none;\">"
                 + escapeHtml(text)
                 + "</div>";
     }
