@@ -77,7 +77,7 @@ import static java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY;
 /**
  * Browser-map adapter for PuzzleChannel's paired mods:
  * - territory_map feature/vmwar-territory-api (Territory War API v3)
- * - vmwar feature/territory-map-integration (VMWar 1.1.8, wars.dat)
+ * - vmwar feature/1.1.12-local-claim-overlay-transfer (VMWar 1.1.19, wars.dat)
  *
  * It consumes the same server-authoritative territory geometry that the in-game
  * renderer receives. No generic OPaC claim scanning or client-side Xaero data is used.
@@ -581,7 +581,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     }
 
     /**
-     * Reads the exact DataOutputStream format written by VMwar 1.1.8
+     * Reads the exact DataOutputStream format written by VMwar 1.1.19
      * (feature/territory-map-integration), not the older Custom Claims format.
      */
     private List<WarOverlay> readWarFile() {
