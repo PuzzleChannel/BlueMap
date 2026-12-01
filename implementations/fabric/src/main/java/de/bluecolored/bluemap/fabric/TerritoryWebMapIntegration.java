@@ -212,6 +212,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         }
 
         scheduleTerritoryRender();
+        scheduleWarRender();
         for (String dimension : claimsByDimension.keySet()) {
             scheduleClaimsRender(dimension);
         }
