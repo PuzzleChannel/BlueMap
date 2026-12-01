@@ -27,11 +27,8 @@ jobs:
           java-version: 25
           cache: gradle
 
-      - name: Run formatting checks and tests
-        run: ./gradlew spotlessCheck test --stacktrace
-
-      - name: Build Fabric release
-        run: ./gradlew :fabric:release --stacktrace
+      - name: Run checks, tests and build Fabric release
+        run: ./gradlew spotlessCheck test :fabric:release --stacktrace
 
       - name: Prepare standalone JAR
         shell: bash
