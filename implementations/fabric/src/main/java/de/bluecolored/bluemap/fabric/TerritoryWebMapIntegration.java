@@ -696,7 +696,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
         for (Ring outer : outerRings) {
             Shape outerShape = toShape(outer);
-            ShapeMarker marker = new ShapeMarker(group.displayName(), outerShape, y);
+            ShapeMarker marker = new ShapeMarker(escapeHtml(group.displayName()), outerShape, y);
             marker.setColors(
                     new Color(group.color(), 1.0f),
                     new Color(group.color(), 0.18f)
