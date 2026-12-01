@@ -750,7 +750,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             int borderColor,
             int fillColor,
             float fillAlpha,
-            double lineWidth,
+            int lineWidth,
             float y
     ) {
         if (areas == null || areas.isEmpty()) return;
@@ -778,7 +778,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         for (Ring outer : outerRings) {
             ShapeMarker marker = new ShapeMarker(escapeHtml(label), toShape(outer), y);
             marker.setColors(new Color(borderColor, 1.0f), new Color(fillColor, fillAlpha));
-            marker.setLineWidth((float) lineWidth);
+            marker.setLineWidth(lineWidth);
             marker.setDepthTestEnabled(false);
             for (Ring hole : holeRings) {
                 if (contains(outer.points(), hole.points().getFirst())) marker.getHoles().add(toShape(hole));
@@ -881,7 +881,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                     // The attacker's configured side colour ties the war sector to the same
                     // country palette used by Territory Map; the interior accent distinguishes phase.
                     border.setColors(new Color(attackerColor, 1.0f), new Color(accent, 0.16f));
-                    border.setLineWidth(4.0f);
+                    border.setLineWidth(4);
                     border.setDepthTestEnabled(false);
                     for (Ring hole : holeRings) {
                         if (contains(outer.points(), hole.points().getFirst())) border.getHoles().add(toShape(hole));
