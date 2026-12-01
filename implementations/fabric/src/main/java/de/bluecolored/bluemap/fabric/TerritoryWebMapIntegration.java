@@ -221,8 +221,8 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         startWarFileWatcher();
         scheduleRender();
 
-        Logger.global.logInfo("BlueMap VM integration enabled (Territory Map War API v3: {}, VMWar wars: {}).",
-                apiRevisionSupplier != null, warFile);
+        Logger.global.logInfo("BlueMap VM integration enabled. Territory Map API v3: "
+                + (apiRevisionSupplier != null) + "; VMWar data: " + warFile);
     }
 
     /**
@@ -303,7 +303,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             territoryWatchThread.setDaemon(true);
             territoryWatchThread.start();
         } catch (IOException error) {
-            Logger.global.logError("Could not watch Territory Map data file {}.", territoryFile, error);
+            Logger.global.logError("Could not watch Territory Map data file " + territoryFile + ".", error);
         }
     }
 
@@ -370,7 +370,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             }
             return decodeDiskSnapshot(Files.readString(file, StandardCharsets.UTF_8));
         } catch (Exception error) {
-            Logger.global.logError("Could not read Territory Map data from {}; keeping the last valid snapshot.", file, error);
+            Logger.global.logError("Could not read Territory Map data from " + file + "; keeping the last valid snapshot.", error);
             return null;
         }
     }
@@ -527,7 +527,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             warWatchThread.setDaemon(true);
             warWatchThread.start();
         } catch (IOException error) {
-            Logger.global.logError("Could not watch VMWar data file {}.", warFile, error);
+            Logger.global.logError("Could not watch VMWar data file " + warFile + ".", error);
         }
     }
 
@@ -756,7 +756,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         if (areas == null || areas.isEmpty()) return;
         List<Ring> rings = traceRectangleBoundaries(areas);
         if (rings.isEmpty()) {
-            Logger.global.logWarning("Could not trace BlueMap territory contour for {}.", markerPrefix);
+            Logger.global.logWarning("Could not trace BlueMap territory contour for " + markerPrefix + ".");
             return;
         }
 
@@ -1049,7 +1049,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             if (!cells.contains(new Cell(x - 1, z))) addEdge(new Edge(new Vertex(x, z + 1), new Vertex(x, z)), outgoing, remaining);
 
             if (remaining.size() > MAX_BOUNDARY_EDGES) {
-                Logger.global.logWarning("VM territory map: claim outline exceeds the boundary edge safety limit; skipped one owner outline.");
+                Logger.global.logWarning("VM territory map: war sector outline exceeds the boundary edge safety limit; skipped one war outline.");
                 return List.of();
             }
         }
