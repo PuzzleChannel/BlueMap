@@ -31,7 +31,6 @@ import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import de.bluecolored.bluemap.api.AssetStorage;
 import de.bluecolored.bluemap.api.BlueMapAPI;
 import de.bluecolored.bluemap.api.BlueMapMap;
 import de.bluecolored.bluemap.api.markers.MarkerSet;
@@ -48,7 +47,6 @@ import net.minecraft.world.level.storage.LevelResource;
 import java.io.BufferedInputStream;
 import java.io.DataInputStream;
 import java.io.IOException;
-import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.ClosedWatchServiceException;
 import java.nio.file.FileSystems;
@@ -121,7 +119,6 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     });
 
     private final Map<String, Float> overlayHeights = new HashMap<>();
-    private final Map<String, String> iconUrlsByDimensionAndColor = new HashMap<>();
 
     private volatile TerritorySnapshot diskSnapshot = TerritorySnapshot.empty();
     private volatile TerritorySnapshot territorySnapshot = TerritorySnapshot.empty();
@@ -726,7 +723,6 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             coreSet.getMarkers().clear();
             frontierSet.getMarkers().clear();
             labelSet.getMarkers().clear();
-            iconUrlsByDimensionAndColor.clear();
 
             float y = overlayY(dimension);
             for (TerritoryData territory : snapshot.territories()) {
@@ -754,11 +750,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                         double[] center = territoryLabelCenter(territory);
                         POIMarker marker = new POIMarker(
                                 escapeHtml(label),
-                                new Vector3d(center[0], y, center[1]),
-                                colorIcon(map, territory.borderColor()),
-                                new Vector2i(16, 16)
+                                new Vector3d(center[0], y, center[1])
                         );
-                        marker.setDetail(escapeHtml(label));
+                        marker.setDetail(colorLabelHtml(label, territoryLabelColor(territory)));
                         marker.setStyleClasses(List.of("vm-territory-label"));
                         labelSet.put("territory-label:" + territory.id(), marker);
                     }
@@ -770,11 +764,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 if (!label.dimension().equals(dimension) || customLabelCount >= 1200) continue;
                 POIMarker marker = new POIMarker(
                         escapeHtml(label.text()),
-                        new Vector3d(label.x(), y, label.z()),
-                        colorIcon(map, label.color()),
-                        new Vector2i(16, 16)
+                        new Vector3d(label.x(), y, label.z())
                 );
-                marker.setDetail(escapeHtml(label.text()));
+                marker.setDetail(colorLabelHtml(label.text(), label.color()));
                 marker.setStyleClasses(List.of("vm-territory-label"));
                 labelSet.put("custom-label:" + label.id(), marker);
                 customLabelCount++;
@@ -1254,35 +1246,36 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 .replace("'", "&#39;");
     }
 
-    private String colorIcon(BlueMapMap map, int color) {
-        String normalized = String.format("%06X", color & 0x00FFFFFF);
-        String cacheKey = map.getId() + ":" + normalized;
-        String cached = iconUrlsByDimensionAndColor.get(cacheKey);
-        if (cached != null) return cached;
-
-        String assetName = "vm-territories/marker-" + normalized.toLowerCase() + ".svg";
-        try {
-            AssetStorage assets = map.getAssetStorage();
-            if (!assets.assetExists(assetName)) {
-                String svg = """
-                        <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-                          <circle cx="16" cy="16" r="12" fill="#%s" stroke="#ffffff" stroke-width="3"/>
-                          <circle cx="16" cy="16" r="4" fill="#ffffff"/>
-                        </svg>
-                        """.formatted(normalized);
-                try (OutputStream output = assets.writeAsset(assetName)) {
-                    output.write(svg.getBytes(StandardCharsets.UTF_8));
-                }
-            }
-            String url = assets.getAssetUrl(assetName);
-            iconUrlsByDimensionAndColor.put(cacheKey, url);
-            return url;
-        } catch (IOException error) {
-            Logger.global.logError("VM territory map: could not create map marker icon.", error);
-            return "assets/poi.svg";
-        }
+    private static int territoryLabelColor(TerritoryData territory) {
+        return switch (territory.type()) {
+            case "COUNTRY" -> lighten(territory.fillColor());
+            case "CITY" -> 0x8BD3FF;
+            case "CAPITAL" -> 0xFFD166;
+            default -> territory.borderColor();
+        };
     }
 
+    private static int lighten(int rgb) {
+        int red = ((rgb >> 16) & 0xFF);
+        int green = ((rgb >> 8) & 0xFF);
+        int blue = rgb & 0xFF;
+        red = (red + 255) / 2;
+        green = (green + 255) / 2;
+        blue = (blue + 255) / 2;
+        return (red << 16) | (green << 8) | blue;
+    }
+
+    /**
+     * BlueMap renders POI details as HTML. Only trusted, locally generated color
+     * markup is inserted; every name/label comes from server data and is escaped.
+     */
+    private static String colorLabelHtml(String text, int color) {
+        String safeColor = String.format("%06X", color & 0x00FFFFFF);
+        return "<span style=\"color:#" + safeColor
+                + ";text-shadow:1px 1px 2px #000, -1px -1px 2px #000;\">"
+                + escapeHtml(text).replace("\\n", "<br>")
+                + "</span>";
+    }
 
     @Override
     public void close() {
@@ -1321,7 +1314,6 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         apiSnapshotJson = null;
         apiRevisionSupplier = null;
         apiSnapshotSupplier = null;
-        iconUrlsByDimensionAndColor.clear();
         overlayHeights.clear();
     }
 }
