@@ -583,7 +583,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
     /**
      * Reads the exact DataOutputStream format written by VMwar 1.1.19
-     * (feature/territory-map-integration), not the older Custom Claims format.
+     * (feature/1.1.12-local-claim-overlay-transfer), not the older Custom Claims format.
      */
     private List<WarOverlay> readWarFile() {
         Path file = warFile;
