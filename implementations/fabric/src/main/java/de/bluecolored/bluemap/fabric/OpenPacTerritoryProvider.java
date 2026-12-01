@@ -61,7 +61,7 @@ final class OpenPacTerritoryProvider implements IClaimsManagerListenerAPI, AutoC
     }
 
     private final MinecraftServer server;
-    private final BiConsumer<String, List<Claim>> updateListener;
+    private volatile BiConsumer<String, List<Claim>> updateListener;
     private final Map<Identifier, Map<Long, Claim>> claimsByDimension = new ConcurrentHashMap<>();
     private final Set<Identifier> pendingDimensions = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean closed = new AtomicBoolean(false);
@@ -200,7 +200,8 @@ final class OpenPacTerritoryProvider implements IClaimsManagerListenerAPI, AutoC
 
         Map<Long, Claim> claims = claimsByDimension.get(dimension);
         List<Claim> snapshot = claims == null ? List.of() : new ArrayList<>(claims.values());
-        updateListener.accept(dimension.toString(), List.copyOf(snapshot));
+        BiConsumer<String, List<Claim>> listener = updateListener;
+        if (listener != null) listener.accept(dimension.toString(), List.copyOf(snapshot));
     }
 
     private static long chunkKey(int x, int z) {
@@ -212,6 +213,7 @@ final class OpenPacTerritoryProvider implements IClaimsManagerListenerAPI, AutoC
         if (!closed.compareAndSet(false, true)) return;
         pendingDimensions.clear();
         claimsByDimension.clear();
+        updateListener = null;
         claimsManager = null;
     }
 }
