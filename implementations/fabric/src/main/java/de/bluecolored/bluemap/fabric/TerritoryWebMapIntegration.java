@@ -45,15 +45,15 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.storage.LevelResource;
 
+import java.io.BufferedInputStream;
+import java.io.DataInputStream;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.util.function.BiConsumer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.ClosedWatchServiceException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardWatchEventKinds;
 import java.nio.file.WatchKey;
 import java.nio.file.WatchService;
 import java.util.ArrayList;
@@ -65,80 +65,113 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.LongSupplier;
+import java.util.function.Supplier;
 
 import static java.nio.file.StandardWatchEventKinds.ENTRY_CREATE;
 import static java.nio.file.StandardWatchEventKinds.ENTRY_DELETE;
 import static java.nio.file.StandardWatchEventKinds.ENTRY_MODIFY;
 
 /**
- * Publishes the server's territory data as native BlueMap markers.
+ * Browser-map adapter for PuzzleChannel's paired mods:
+ * - territory_map feature/vmwar-territory-api (Territory War API v3)
+ * - vmwar feature/territory-map-integration (VMWar 1.1.8, wars.dat)
  *
- * Sources:
- * - territory_map: editable territories and independent text labels saved in the world data folder.
- * - Open Parties and Claims: player/party chunk claims, read from the public server API.
- *
- * This runs on the server side. Browser viewers do not need Xaero or any client mod.
+ * It consumes the same server-authoritative territory geometry that the in-game
+ * renderer receives. No generic OPaC claim scanning or client-side Xaero data is used.
  */
 final class TerritoryWebMapIntegration implements AutoCloseable {
 
+    private static final String TERRITORY_API_REVISION = "territorymap:war_api_v3:revision";
+    private static final String TERRITORY_API_SNAPSHOT = "territorymap:war_api_v3:snapshot";
+
     private static final String TERRITORY_MARKERS_ID = "vm-territories";
-    private static final String CLAIM_MARKERS_ID = "vm-player-claims";
+    private static final String CORE_MARKERS_ID = "vm-core-boundaries";
+    private static final String FRONTIER_MARKERS_ID = "vm-frontier-boundaries";
     private static final String LABEL_MARKERS_ID = "vm-map-labels";
-    private static final String WAR_MARKERS_ID = "vm-active-wars";
+    private static final String WAR_MARKERS_ID = "vm-wars";
+
     private static final long MAX_TERRITORY_FILE_BYTES = 128L * 1024L * 1024L;
+    private static final long MAX_WARS_FILE_BYTES = 64L * 1024L * 1024L;
+    private static final int MAX_TERRITORIES = 20_000;
+    private static final int MAX_LABELS = 20_000;
+    private static final int MAX_WARS = 10_000;
+    private static final int MAX_SECTOR_CHUNKS = 64;
+    private static final int MAX_LIVES_ENTRIES = 100_000;
     private static final int MAX_BOUNDARY_EDGES = 600_000;
 
     private final MinecraftServer server;
     private final BlueMapAPI blueMap;
     private final AtomicBoolean running = new AtomicBoolean(false);
-    private final Map<String, List<ClaimData>> claimsByDimension = new ConcurrentHashMap<>();
-    private final Map<String, String> iconUrlsByDimensionAndColor = new HashMap<>();
-    private final Map<String, Float> overlayHeights = new ConcurrentHashMap<>();
-    private final AtomicBoolean pendingWarRender = new AtomicBoolean(false);
-    private final Map<String, AtomicLong> claimRevisions = new ConcurrentHashMap<>();
-    private final Set<String> pendingClaimRenders = ConcurrentHashMap.newKeySet();
-    private final AtomicBoolean pendingTerritoryRender = new AtomicBoolean(false);
+    private final AtomicBoolean pendingRender = new AtomicBoolean(false);
     private final ExecutorService markerRenderer = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "BlueMap-VM-Territory-Renderer");
         thread.setDaemon(true);
         return thread;
     });
 
+    private final Map<String, Float> overlayHeights = new HashMap<>();
+    private final Map<String, String> iconUrlsByDimensionAndColor = new HashMap<>();
+
+    private volatile TerritorySnapshot diskSnapshot = TerritorySnapshot.empty();
     private volatile TerritorySnapshot territorySnapshot = TerritorySnapshot.empty();
+    private volatile List<WarOverlay> warSnapshot = List.of();
+    private volatile String apiSnapshotJson;
+    private volatile long apiAppliedRevision = Long.MIN_VALUE;
+    private volatile LongSupplier apiRevisionSupplier;
+    private volatile Supplier<String> apiSnapshotSupplier;
     private volatile Path territoryFile;
     private volatile Path warFile;
+    private volatile WatchService territoryWatchService;
     private volatile WatchService warWatchService;
+    private volatile Thread territoryWatchThread;
     private volatile Thread warWatchThread;
-    private volatile WatchService watchService;
-    private volatile Thread watchThread;
-    private Object openPacProvider;
+    private long serverTicks;
 
     private record Area(int minX, int minZ, int maxX, int maxZ) {
+        long chunkCount() {
+            return ((long) maxX - minX + 1L) * ((long) maxZ - minZ + 1L);
+        }
+
+        boolean contains(int x, int z) {
+            return x >= minX && x <= maxX && z >= minZ && z <= maxZ;
+        }
     }
 
     private record TerritoryData(
             String id,
             String name,
             String dimension,
+            String type,
+            String warSide,
             int fillColor,
             int borderColor,
-            List<Area> areas
+            int sideBorderColor,
+            List<Area> areas,
+            List<Area> coreAreas,
+            List<Area> frontierAreas
     ) {
+        boolean personal() {
+            return id.startsWith("vmwp_");
+        }
     }
 
     private record LabelData(String id, String text, String dimension, int x, int z, int color) {
     }
 
-    private record TerritorySnapshot(List<TerritoryData> territories, List<LabelData> labels) {
+    private record TerritorySnapshot(
+            List<TerritoryData> territories,
+            List<LabelData> labels,
+            long revision,
+            boolean apiConnected
+    ) {
         static TerritorySnapshot empty() {
-            return new TerritorySnapshot(List.of(), List.of());
+            return new TerritorySnapshot(List.of(), List.of(), 0L, false);
         }
     }
 
@@ -154,14 +187,10 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private record Ring(List<Vertex> points, double signedArea) {
     }
 
-    private record ClaimGroupKey(String ownerId, int subConfigIndex, String displayName, int color) {
-    }
-
-    private record ClaimData(int chunkX, int chunkZ, String ownerId, int subConfigIndex, String displayName, int color) {
-    }
-
     private record WarOverlay(
             String id,
+            String attacker,
+            String defender,
             String dimension,
             String state,
             double progress,
@@ -180,59 +209,325 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         if (!running.compareAndSet(false, true)) return;
 
         cacheOverlayHeights();
+        territoryFile = server.getWorldPath(LevelResource.ROOT)
+                .resolve("data").resolve("territorymap").resolve("territories.json");
+        warFile = server.getWorldPath(LevelResource.ROOT)
+                .resolve("data").resolve("vmwar").resolve("wars.dat");
+
+        loadTerritoryFile();
+        loadWarFile();
+        connectTerritoryWarApi();
         startTerritoryFileWatcher();
         startWarFileWatcher();
+        scheduleRender();
 
-        if (FabricLoader.getInstance().isModLoaded("openpartiesandclaims")) {
-            try {
-                // Keep OPaC's classes isolated from this class so BlueMap still runs
-                // when OPaC is not installed.
-                Class<?> providerType = Class.forName(
-                        "de.bluecolored.bluemap.fabric.OpenPacTerritoryProvider",
-                        true,
-                        getClass().getClassLoader()
-                );
-                BiConsumer<String, List<?>> callback = this::onClaimsUpdated;
-                java.lang.reflect.Method acquireMethod = providerType.getDeclaredMethod(
-                        "acquire",
-                        MinecraftServer.class,
-                        BiConsumer.class
-                );
-                acquireMethod.setAccessible(true);
-                openPacProvider = acquireMethod.invoke(null, server, callback);
-            } catch (Throwable error) {
-                Logger.global.logError("VM territory map: could not connect to Open Parties and Claims.", error);
-                openPacProvider = null;
+        Logger.global.logInfo("BlueMap VM integration enabled (Territory Map War API v3: {}, VMWar wars: {}).",
+                apiRevisionSupplier != null, warFile);
+    }
+
+    /**
+     * Called on the logical server thread. Territory Map increments the revision
+     * only after a persisted server-side edit, so the browser layer can cheaply
+     * detect changes without polling or scanning world chunks.
+     */
+    void tick() {
+        if (!running.get()) return;
+        serverTicks++;
+        if (serverTicks % 20L != 0L) return;
+
+        if (apiRevisionSupplier == null || apiSnapshotSupplier == null) {
+            connectTerritoryWarApi();
+        }
+        refreshTerritoryWarApiIfChanged();
+    }
+
+    private void connectTerritoryWarApi() {
+        if (!FabricLoader.getInstance().isModLoaded("territorymap")) return;
+
+        try {
+            var objectShare = FabricLoader.getInstance().getObjectShare();
+            Object revision = objectShare.get(TERRITORY_API_REVISION);
+            Object snapshot = objectShare.get(TERRITORY_API_SNAPSHOT);
+            if (!(revision instanceof LongSupplier revisionFunction)
+                    || !(snapshot instanceof Supplier<?> snapshotFunction)) {
+                return;
             }
-        } else {
-            Logger.global.logInfo("VM territory map: Open Parties and Claims is not installed; custom territories and labels will still be shown.");
+
+            apiRevisionSupplier = revisionFunction;
+            apiSnapshotSupplier = () -> {
+                Object value = snapshotFunction.get();
+                if (!(value instanceof String text)) {
+                    throw new IllegalStateException("Territory Map API v3 returned a non-string snapshot.");
+                }
+                return text;
+            };
+            apiAppliedRevision = Long.MIN_VALUE;
+            refreshTerritoryWarApiIfChanged();
+        } catch (RuntimeException error) {
+            Logger.global.logError("Could not connect to Territory Map War API v3.", error);
+        }
+    }
+
+    private void refreshTerritoryWarApiIfChanged() {
+        LongSupplier revisionFunction = apiRevisionSupplier;
+        Supplier<String> snapshotFunction = apiSnapshotSupplier;
+        if (revisionFunction == null || snapshotFunction == null) return;
+
+        try {
+            long revision = revisionFunction.getAsLong();
+            if (revision == apiAppliedRevision) return;
+
+            String json = snapshotFunction.get();
+            TerritorySnapshot merged = mergeApiSnapshot(json, diskSnapshot);
+            if (merged.revision() != revision) {
+                // A territory edit raced the snapshot; retry on the next server tick.
+                return;
+            }
+
+            apiSnapshotJson = json;
+            apiAppliedRevision = revision;
+            territorySnapshot = merged;
+            scheduleRender();
+        } catch (RuntimeException error) {
+            Logger.global.logError("Could not refresh Territory Map War API v3 snapshot.", error);
+        }
+    }
+
+    private void startTerritoryFileWatcher() {
+        Path directory = territoryFile.getParent();
+        try {
+            Files.createDirectories(directory);
+            territoryWatchService = FileSystems.getDefault().newWatchService();
+            directory.register(territoryWatchService, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE);
+            territoryWatchThread = new Thread(this::watchTerritoryFile, "BlueMap-Territory-File-Watcher");
+            territoryWatchThread.setDaemon(true);
+            territoryWatchThread.start();
+        } catch (IOException error) {
+            Logger.global.logError("Could not watch Territory Map data file {}.", territoryFile, error);
+        }
+    }
+
+    private void watchTerritoryFile() {
+        while (running.get()) {
+            try {
+                WatchKey key = territoryWatchService.take();
+                boolean changed = false;
+                for (var event : key.pollEvents()) {
+                    Object context = event.context();
+                    if (context instanceof Path changedPath
+                            && changedPath.getFileName().equals(territoryFile.getFileName())) {
+                        changed = true;
+                    }
+                }
+                if (!key.reset()) break;
+                if (!changed) continue;
+
+                Thread.sleep(150L);
+                TerritorySnapshot parsed = readTerritoryFile();
+                if (parsed == null) continue;
+                server.execute(() -> {
+                    if (!running.get()) return;
+                    diskSnapshot = parsed;
+                    if (apiSnapshotJson != null) {
+                        try {
+                            territorySnapshot = mergeApiSnapshot(apiSnapshotJson, parsed);
+                        } catch (RuntimeException error) {
+                            Logger.global.logError("Could not merge Territory Map disk labels with API geometry.", error);
+                            territorySnapshot = parsed;
+                        }
+                    } else {
+                        territorySnapshot = parsed;
+                    }
+                    scheduleRender();
+                });
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                break;
+            } catch (ClosedWatchServiceException closed) {
+                break;
+            } catch (Throwable error) {
+                if (running.get()) Logger.global.logError("Territory Map file watcher failed.", error);
+            }
+        }
+    }
+
+    private void loadTerritoryFile() {
+        TerritorySnapshot parsed = readTerritoryFile();
+        if (parsed != null) {
+            diskSnapshot = parsed;
+            territorySnapshot = parsed;
+        }
+    }
+
+    private TerritorySnapshot readTerritoryFile() {
+        Path file = territoryFile;
+        if (file == null || !Files.exists(file)) return TerritorySnapshot.empty();
+
+        try {
+            long size = Files.size(file);
+            if (size > MAX_TERRITORY_FILE_BYTES) {
+                throw new IOException("Territory Map data exceeds the 128 MiB safety limit.");
+            }
+            return decodeDiskSnapshot(Files.readString(file, StandardCharsets.UTF_8));
+        } catch (Exception error) {
+            Logger.global.logError("Could not read Territory Map data from {}; keeping the last valid snapshot.", file, error);
+            return null;
+        }
+    }
+
+    private static TerritorySnapshot decodeDiskSnapshot(String json) {
+        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+        List<TerritoryData> territories = new ArrayList<>();
+        List<LabelData> labels = new ArrayList<>();
+
+        JsonArray territoryArray = root.getAsJsonArray("territories");
+        if (territoryArray != null) {
+            if (territoryArray.size() > MAX_TERRITORIES) throw new IllegalArgumentException("Too many Territory Map entries.");
+            for (JsonElement element : territoryArray) {
+                JsonObject item = element.getAsJsonObject();
+                String id = stringValue(item, "id", "");
+                if (id.isBlank()) continue;
+                String name = stringValue(item, "name", id);
+                String dimension = stringValue(item, "dimension", "minecraft:overworld");
+                String type = stringValue(item, "type", "COUNTRY");
+                String warSide = nullableString(item, "warSide");
+                int legacyColor = parseColor(stringValue(item, "color", "#42A85A"), 0x42A85A);
+                int fillColor = parseColor(stringValue(item, "fillColor", null), legacyColor);
+                int borderColor = parseColor(stringValue(item, "borderColor", null), fillColor);
+                List<Area> areas = readDiskAreas(item.getAsJsonArray("areas"));
+                List<Area> coreAreas = readDiskAreas(item.getAsJsonArray("coreAreas"));
+                List<Area> frontierAreas = readDiskAreas(item.getAsJsonArray("frontierAreas"));
+
+                territories.add(new TerritoryData(id, name, dimension, type, warSide,
+                        fillColor, borderColor, borderColor, areas, coreAreas, frontierAreas));
+            }
         }
 
-        scheduleTerritoryRender();
-        scheduleWarRender();
-        for (String dimension : claimsByDimension.keySet()) {
-            scheduleClaimsRender(dimension);
+        JsonArray labelsArray = root.getAsJsonArray("labels");
+        if (labelsArray != null) {
+            if (labelsArray.size() > MAX_LABELS) throw new IllegalArgumentException("Too many Territory Map labels.");
+            for (JsonElement element : labelsArray) {
+                JsonObject item = element.getAsJsonObject();
+                String id = stringValue(item, "id", "");
+                String text = stringValue(item, "text", "");
+                String dimension = stringValue(item, "dimension", "minecraft:overworld");
+                if (id.isBlank() || text.isBlank()) continue;
+                int color = parseColor(stringValue(item, "color", "#FFFFFF"), 0xFFFFFF);
+                labels.add(new LabelData(id, text, dimension,
+                        intValue(item, "x", 0), intValue(item, "z", 0), color));
+            }
+        }
+        return new TerritorySnapshot(List.copyOf(territories), List.copyOf(labels), 0L, false);
+    }
+
+    private static List<Area> readDiskAreas(JsonArray areas) {
+        if (areas == null) return List.of();
+        List<Area> result = new ArrayList<>(areas.size());
+        for (JsonElement element : areas) {
+            JsonObject area = element.getAsJsonObject();
+            int minX = intValue(area, "minX", 0);
+            int minZ = intValue(area, "minZ", 0);
+            int maxX = intValue(area, "maxX", minX);
+            int maxZ = intValue(area, "maxZ", minZ);
+            if (validArea(minX, minZ, maxX, maxZ)) result.add(new Area(minX, minZ, maxX, maxZ));
+        }
+        return List.copyOf(result);
+    }
+
+    private static TerritorySnapshot mergeApiSnapshot(String json, TerritorySnapshot disk) {
+        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
+        if (!root.has("api") || root.get("api").getAsInt() != 3) {
+            throw new IllegalArgumentException("Unsupported Territory Map War API version; expected v3.");
         }
 
-        Logger.global.logInfo("VM territory map integration enabled.");
+        long revision = root.get("revision").getAsLong();
+        Map<String, TerritoryData> diskById = new HashMap<>();
+        for (TerritoryData territory : disk.territories()) diskById.put(territory.id(), territory);
+
+        List<TerritoryData> territories = new ArrayList<>();
+        JsonArray source = root.getAsJsonArray("territories");
+        if (source != null) {
+            if (source.size() > MAX_TERRITORIES) throw new IllegalArgumentException("Too many Territory Map API territories.");
+            for (JsonElement element : source) {
+                JsonObject item = element.getAsJsonObject();
+                String id = stringValue(item, "id", "");
+                if (id.isBlank()) continue;
+                TerritoryData diskTerritory = diskById.get(id);
+                String name = stringValue(item, "name", diskTerritory == null ? id : diskTerritory.name());
+                String dimension = stringValue(item, "dimension", "minecraft:overworld");
+                String type = stringValue(item, "type", diskTerritory == null ? "COUNTRY" : diskTerritory.type());
+                String warSide = nullableString(item, "warSide");
+                int borderColor = intValue(item, "borderColor", diskTerritory == null ? 0x8798AE : diskTerritory.borderColor());
+                int sideBorderColor = intValue(item, "sideBorderColor", borderColor);
+                int fillColor = diskTerritory == null ? borderColor : diskTerritory.fillColor();
+
+                territories.add(new TerritoryData(
+                        id, name, dimension, type, warSide, fillColor, borderColor, sideBorderColor,
+                        readApiAreas(item.getAsJsonArray("areas")),
+                        readApiAreas(item.getAsJsonArray("coreAreas")),
+                        readApiAreas(item.getAsJsonArray("frontierAreas"))
+                ));
+            }
+        }
+
+        return new TerritorySnapshot(List.copyOf(territories), disk.labels(), revision, true);
+    }
+
+    private static List<Area> readApiAreas(JsonArray areas) {
+        if (areas == null) return List.of();
+        List<Area> result = new ArrayList<>(areas.size());
+        for (JsonElement element : areas) {
+            JsonArray rect = element.getAsJsonArray();
+            if (rect.size() != 4) continue;
+            int minX = rect.get(0).getAsInt();
+            int minZ = rect.get(1).getAsInt();
+            int maxX = rect.get(2).getAsInt();
+            int maxZ = rect.get(3).getAsInt();
+            if (validArea(minX, minZ, maxX, maxZ)) result.add(new Area(minX, minZ, maxX, maxZ));
+        }
+        return List.copyOf(result);
+    }
+
+    private static boolean validArea(int minX, int minZ, int maxX, int maxZ) {
+        return minX <= maxX && minZ <= maxZ
+                && Math.abs((long) minX) <= 1_000_000L
+                && Math.abs((long) maxX) <= 1_000_000L
+                && Math.abs((long) minZ) <= 1_000_000L
+                && Math.abs((long) maxZ) <= 1_000_000L;
+    }
+
+    private static String stringValue(JsonObject object, String key, String fallback) {
+        return object.has(key) && !object.get(key).isJsonNull() ? object.get(key).getAsString() : fallback;
+    }
+
+    private static String nullableString(JsonObject object, String key) {
+        return object.has(key) && !object.get(key).isJsonNull() ? object.get(key).getAsString() : null;
+    }
+
+    private static int intValue(JsonObject object, String key, int fallback) {
+        return object.has(key) && !object.get(key).isJsonNull() ? object.get(key).getAsInt() : fallback;
+    }
+
+    private static int parseColor(String value, int fallback) {
+        if (value == null || value.isBlank()) return fallback;
+        String normalized = value.trim().replace("#", "");
+        if (normalized.startsWith("0x") || normalized.startsWith("0X")) normalized = normalized.substring(2);
+        if (!normalized.matches("[0-9a-fA-F]{6}")) return fallback;
+        return Integer.parseInt(normalized, 16) & 0x00FFFFFF;
     }
 
     private void startWarFileWatcher() {
-        Path warDirectory = server.getWorldPath(LevelResource.ROOT)
-                .resolve("customclaims")
-                .resolve("war");
-        warFile = warDirectory.resolve("active-wars.dat");
-
+        Path directory = warFile.getParent();
         try {
-            Files.createDirectories(warDirectory);
+            Files.createDirectories(directory);
             loadWarFile();
             warWatchService = FileSystems.getDefault().newWatchService();
-            warDirectory.register(warWatchService, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE);
-            warWatchThread = new Thread(this::watchWarFile, "BlueMap-VM-War-File-Watcher");
+            directory.register(warWatchService, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE);
+            warWatchThread = new Thread(this::watchWarFile, "BlueMap-VMWar-File-Watcher");
             warWatchThread.setDaemon(true);
             warWatchThread.start();
         } catch (IOException error) {
-            Logger.global.logError("VM territory map: failed to watch " + warFile, error);
+            Logger.global.logError("Could not watch VMWar data file {}.", warFile, error);
         }
     }
 
@@ -250,291 +545,105 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                 if (!key.reset()) break;
                 if (!changed) continue;
 
-                // WarStorage writes the complete list in one operation. Debounce the
-                // filesystem event so a partially written line is never rendered.
-                Thread.sleep(120L);
+                // VMWar writes wars.dat.tmp and atomically renames it over wars.dat.
+                Thread.sleep(140L);
                 List<WarOverlay> parsed = readWarFile();
-                if (parsed != null) {
-                    server.execute(() -> {
-                        if (!running.get()) return;
-                        warSnapshot = parsed;
-                        scheduleWarRender();
-                    });
-                }
+                if (parsed == null) continue;
+                server.execute(() -> {
+                    if (!running.get()) return;
+                    warSnapshot = parsed;
+                    scheduleRender();
+                });
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
                 break;
             } catch (ClosedWatchServiceException closed) {
                 break;
             } catch (Throwable error) {
-                if (running.get()) Logger.global.logError("VM territory map: error while watching active wars.", error);
+                if (running.get()) Logger.global.logError("VMWar file watcher failed.", error);
             }
         }
     }
-
-    private volatile List<WarOverlay> warSnapshot = List.of();
 
     private void loadWarFile() {
         List<WarOverlay> parsed = readWarFile();
         if (parsed != null) warSnapshot = parsed;
     }
 
+    /**
+     * Reads the exact DataOutputStream format written by VMwar 1.1.8
+     * (feature/territory-map-integration), not the older Custom Claims format.
+     */
     private List<WarOverlay> readWarFile() {
         Path file = warFile;
         if (file == null || !Files.exists(file)) return List.of();
 
         try {
-            long bytes = Files.size(file);
-            if (bytes > 64L * 1024L * 1024L) throw new IOException("Active wars file exceeds the 64 MiB safety limit.");
+            long size = Files.size(file);
+            if (size > MAX_WARS_FILE_BYTES) throw new IOException("VMWar wars.dat exceeds the 64 MiB safety limit.");
+
             List<WarOverlay> result = new ArrayList<>();
-            for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-                if (line.isBlank()) continue;
-                try {
-                    String[] fields = line.split("\\|", -1);
-                    // Older WarData versions stored only the target chunk; current versions
-                    // append the full conquest sector in field 19 (zero-based).
-                    if (fields.length < 12) continue;
+            try (DataInputStream input = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
+                int count = input.readInt();
+                if (count < 0 || count > MAX_WARS) throw new IOException("Invalid VMWar entry count: " + count);
 
-                    String state = fields[6];
-                    if (!"ACTIVE".equals(state) && !"PREPARING".equals(state)) continue;
+                for (int i = 0; i < count; i++) {
+                    java.util.UUID id = new java.util.UUID(input.readLong(), input.readLong());
+                    String attacker = input.readUTF();
+                    String defender = input.readUTF();
+                    String targetDimension = input.readUTF();
+                    int targetX = input.readInt();
+                    int targetZ = input.readInt();
+                    input.readLong(); // createdAt
+                    String state = input.readUTF();
+                    double progress = input.readDouble();
+                    input.readLong(); // activeAt
 
-                    String dimension = decodeBase64(fields[3]);
-                    int targetX = Integer.parseInt(fields[4]);
-                    int targetZ = Integer.parseInt(fields[5]);
-                    if (Math.abs((long) targetX) > 1_000_000L || Math.abs((long) targetZ) > 1_000_000L) continue;
-                    double progress = Math.max(0.0, Math.min(100.0, Double.parseDouble(fields[7])));
-                    String sector = fields.length >= 20 ? decodeBase64(fields[19]) : "";
+                    int sectorCount = input.readInt();
+                    if (sectorCount < 1 || sectorCount > MAX_SECTOR_CHUNKS) {
+                        throw new IOException("Invalid VMWar sector size: " + sectorCount);
+                    }
 
                     Set<Cell> chunks = new HashSet<>();
-                    for (String item : sector.split(";")) {
-                        if (item.isBlank()) continue;
-                        String[] coordinates = item.split(",", 2);
-                        if (coordinates.length != 2) continue;
-                        int x = Integer.parseInt(coordinates[0]);
-                        int z = Integer.parseInt(coordinates[1]);
+                    for (int s = 0; s < sectorCount; s++) {
+                        String dimension = input.readUTF();
+                        int x = input.readInt();
+                        int z = input.readInt();
+                        if (!dimension.equals(targetDimension)) continue;
                         if (Math.abs((long) x) <= 1_000_000L && Math.abs((long) z) <= 1_000_000L) {
                             chunks.add(new Cell(x, z));
                         }
-                        if (chunks.size() >= 200_000) break;
                     }
-                    if (chunks.isEmpty()) chunks.add(new Cell(targetX, targetZ));
-                    if (!dimension.isBlank()) {
-                        result.add(new WarOverlay(fields[0], dimension, state, progress, targetX, targetZ, Set.copyOf(chunks)));
+
+                    skipLives(input);
+                    skipLives(input);
+
+                    if (("ACTIVE".equals(state) || "PREPARING".equals(state))
+                            && !targetDimension.isBlank()
+                            && Math.abs((long) targetX) <= 1_000_000L
+                            && Math.abs((long) targetZ) <= 1_000_000L) {
+                        if (chunks.isEmpty()) chunks.add(new Cell(targetX, targetZ));
+                        double safeProgress = Double.isFinite(progress) ? Math.max(0.0, Math.min(100.0, progress)) : 0.0;
+                        result.add(new WarOverlay(id.toString(), attacker, defender, targetDimension,
+                                state, safeProgress, targetX, targetZ, Set.copyOf(chunks)));
                     }
-                } catch (RuntimeException malformedLine) {
-                    Logger.global.logWarning("VM territory map: skipped one malformed active-war entry.");
                 }
             }
             return List.copyOf(result);
-        } catch (IOException error) {
-            Logger.global.logError("VM territory map: could not read " + file + "; keeping the last valid war snapshot.", error);
+        } catch (IOException | RuntimeException error) {
+            Logger.global.logError("Could not read VMWar wars.dat; retaining the last valid war snapshot.", error);
             return null;
         }
     }
 
-    private static String decodeBase64(String value) {
-        if (value == null || value.isBlank()) return "";
-        return new String(java.util.Base64.getUrlDecoder().decode(value), StandardCharsets.UTF_8);
-    }
-
-    private void startTerritoryFileWatcher() {
-        Path dataDirectory = server.getWorldPath(LevelResource.ROOT)
-                .resolve("data")
-                .resolve("territorymap");
-
-        territoryFile = dataDirectory.resolve("territories.json");
-
-        try {
-            Files.createDirectories(dataDirectory);
-            loadTerritoryFile();
-            watchService = FileSystems.getDefault().newWatchService();
-            dataDirectory.register(watchService, ENTRY_CREATE, ENTRY_MODIFY, ENTRY_DELETE);
-
-            watchThread = new Thread(this::watchTerritoryFile, "BlueMap-Territory-File-Watcher");
-            watchThread.setDaemon(true);
-            watchThread.start();
-        } catch (IOException error) {
-            Logger.global.logError("VM territory map: failed to watch " + territoryFile, error);
+    private static void skipLives(DataInputStream input) throws IOException {
+        int count = input.readInt();
+        if (count < 0 || count > MAX_LIVES_ENTRIES) throw new IOException("Invalid VMWar lives map size: " + count);
+        for (int i = 0; i < count; i++) {
+            input.readLong();
+            input.readLong();
+            input.readInt();
         }
-    }
-
-    private void watchTerritoryFile() {
-        while (running.get()) {
-            try {
-                WatchKey key = watchService.take();
-                boolean changed = false;
-
-                for (var event : key.pollEvents()) {
-                    Object context = event.context();
-                    if (context instanceof Path path && path.getFileName().equals(territoryFile.getFileName())) {
-                        changed = true;
-                    }
-                }
-
-                if (!key.reset()) break;
-                if (!changed) continue;
-
-                // TerritoryStore persists by writing a temporary file and atomically replacing
-                // territories.json. A short debounce waits for that replacement to complete.
-                Thread.sleep(180L);
-                TerritorySnapshot parsed = readTerritoryFile();
-                if (parsed != null) {
-                    server.execute(() -> {
-                        if (!running.get()) return;
-                        territorySnapshot = parsed;
-                        scheduleTerritoryRender();
-                    });
-                }
-            } catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                break;
-            } catch (ClosedWatchServiceException closed) {
-                break;
-            } catch (Throwable error) {
-                if (running.get()) {
-                    Logger.global.logError("VM territory map: error while watching territory data.", error);
-                }
-            }
-        }
-    }
-
-    private void loadTerritoryFile() {
-        TerritorySnapshot parsed = readTerritoryFile();
-        if (parsed != null) territorySnapshot = parsed;
-    }
-
-    private TerritorySnapshot readTerritoryFile() {
-        Path file = territoryFile;
-        if (file == null || !Files.exists(file)) return TerritorySnapshot.empty();
-
-        try {
-            long size = Files.size(file);
-            if (size > MAX_TERRITORY_FILE_BYTES) {
-                throw new IOException("Territory data exceeds the 128 MiB safety limit.");
-            }
-            String json = Files.readString(file, StandardCharsets.UTF_8);
-            return decodeTerritorySnapshot(json);
-        } catch (Exception error) {
-            Logger.global.logError("VM territory map: could not read " + file + "; keeping the last valid snapshot.", error);
-            return null;
-        }
-    }
-
-    private static TerritorySnapshot decodeTerritorySnapshot(String json) {
-        JsonObject root = JsonParser.parseString(json).getAsJsonObject();
-        List<TerritoryData> territories = new ArrayList<>();
-        List<LabelData> labels = new ArrayList<>();
-
-        JsonArray territoryArray = root.getAsJsonArray("territories");
-        if (territoryArray != null) {
-            for (JsonElement element : territoryArray) {
-                JsonObject item = element.getAsJsonObject();
-                String id = stringValue(item, "id", "");
-                String name = stringValue(item, "name", id);
-                String dimension = stringValue(item, "dimension", "minecraft:overworld");
-                int legacyColor = parseColor(stringValue(item, "color", "#42A85A"), 0x42A85A);
-                int fillColor = parseColor(stringValue(item, "fillColor", null), legacyColor);
-                int borderColor = parseColor(stringValue(item, "borderColor", null), fillColor);
-
-                List<Area> areas = new ArrayList<>();
-                JsonArray areaArray = item.getAsJsonArray("areas");
-                if (areaArray != null) {
-                    for (JsonElement areaElement : areaArray) {
-                        JsonObject area = areaElement.getAsJsonObject();
-                        int minX = intValue(area, "minX", 0);
-                        int minZ = intValue(area, "minZ", 0);
-                        int maxX = intValue(area, "maxX", minX);
-                        int maxZ = intValue(area, "maxZ", minZ);
-                        boolean validCoordinates = Math.abs((long) minX) <= 1_000_000L
-                                && Math.abs((long) maxX) <= 1_000_000L
-                                && Math.abs((long) minZ) <= 1_000_000L
-                                && Math.abs((long) maxZ) <= 1_000_000L;
-                        if (validCoordinates && minX <= maxX && minZ <= maxZ) {
-                            areas.add(new Area(minX, minZ, maxX, maxZ));
-                        }
-                    }
-                }
-
-                if (!id.isBlank() && !dimension.isBlank() && !areas.isEmpty()) {
-                    territories.add(new TerritoryData(id, name, dimension, fillColor, borderColor, List.copyOf(areas)));
-                }
-            }
-        }
-
-        JsonArray labelArray = root.getAsJsonArray("labels");
-        if (labelArray != null) {
-            for (JsonElement element : labelArray) {
-                JsonObject item = element.getAsJsonObject();
-                String id = stringValue(item, "id", "");
-                String text = stringValue(item, "text", "");
-                String dimension = stringValue(item, "dimension", "minecraft:overworld");
-                int x = intValue(item, "x", 0);
-                int z = intValue(item, "z", 0);
-                int color = parseColor(stringValue(item, "color", "#FFFFFF"), 0xFFFFFF);
-
-                if (!id.isBlank() && !text.isBlank() && !dimension.isBlank()) {
-                    labels.add(new LabelData(id, text, dimension, x, z, color));
-                }
-            }
-        }
-
-        return new TerritorySnapshot(List.copyOf(territories), List.copyOf(labels));
-    }
-
-    private static String stringValue(JsonObject object, String key, String fallback) {
-        return object.has(key) && !object.get(key).isJsonNull() ? object.get(key).getAsString() : fallback;
-    }
-
-    private static int intValue(JsonObject object, String key, int fallback) {
-        return object.has(key) && !object.get(key).isJsonNull() ? object.get(key).getAsInt() : fallback;
-    }
-
-    private static int parseColor(String value, int fallback) {
-        if (value == null || value.isBlank()) return fallback;
-        String normalized = value.trim().replace("#", "");
-        if (normalized.startsWith("0x") || normalized.startsWith("0X")) {
-            normalized = normalized.substring(2);
-        }
-        if (!normalized.matches("[0-9a-fA-F]{6}")) return fallback;
-        return Integer.parseInt(normalized, 16) & 0x00FFFFFF;
-    }
-
-    private void onClaimsUpdated(String dimension, List<?> rawClaims) {
-        if (!running.get()) return;
-
-        List<ClaimData> claims = new ArrayList<>(rawClaims.size());
-        for (Object rawClaim : rawClaims) {
-            claims.add(new ClaimData(
-                    recordInt(rawClaim, "chunkX"),
-                    recordInt(rawClaim, "chunkZ"),
-                    recordString(rawClaim, "ownerId"),
-                    recordInt(rawClaim, "subConfigIndex"),
-                    recordString(rawClaim, "displayName"),
-                    recordInt(rawClaim, "color")
-            ));
-        }
-
-        claimsByDimension.put(dimension, List.copyOf(claims));
-        claimRevisions.computeIfAbsent(dimension, ignored -> new AtomicLong()).incrementAndGet();
-        scheduleClaimsRender(dimension);
-    }
-
-    private static Object recordValue(Object record, String component) {
-        try {
-            java.lang.reflect.Method accessor = record.getClass().getDeclaredMethod(component);
-            accessor.setAccessible(true);
-            return accessor.invoke(record);
-        } catch (ReflectiveOperationException error) {
-            throw new IllegalStateException("Could not read Open Parties and Claims data component '" + component + "'.", error);
-        }
-    }
-
-    private static int recordInt(Object record, String component) {
-        return ((Number) recordValue(record, component)).intValue();
-    }
-
-    private static String recordString(Object record, String component) {
-        return (String) recordValue(record, component);
     }
 
     private void cacheOverlayHeights() {
@@ -544,67 +653,219 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         }
     }
 
-    private void scheduleTerritoryRender() {
-        if (!running.get() || !pendingTerritoryRender.compareAndSet(false, true)) return;
+    private void scheduleRender() {
+        if (!running.get() || !pendingRender.compareAndSet(false, true)) return;
         try {
             markerRenderer.execute(() -> {
-                pendingTerritoryRender.set(false);
-                if (running.get()) renderTerritoryMaps();
+                pendingRender.set(false);
+                if (running.get()) renderTerritoryAndWarMarkers();
             });
         } catch (RejectedExecutionException ignored) {
-            pendingTerritoryRender.set(false);
+            pendingRender.set(false);
         }
     }
 
-    private void scheduleClaimsRender(String dimension) {
-        if (!running.get() || !pendingClaimRenders.add(dimension)) return;
-        try {
-            markerRenderer.execute(() -> {
-                long revision = claimRevisions.computeIfAbsent(dimension, ignored -> new AtomicLong()).get();
-                try {
-                    if (running.get()) renderClaimsForDimension(dimension);
-                } finally {
-                    pendingClaimRenders.remove(dimension);
-                    if (running.get()) {
-                        AtomicLong latestRevision = claimRevisions.get(dimension);
-                        if (latestRevision != null && latestRevision.get() != revision) {
-                            scheduleClaimsRender(dimension);
-                        }
-                    }
-                }
-            });
-        } catch (RejectedExecutionException ignored) {
-            pendingClaimRenders.remove(dimension);
-        }
-    }
-
-    private void scheduleWarRender() {
-        if (!running.get() || !pendingWarRender.compareAndSet(false, true)) return;
-        try {
-            markerRenderer.execute(() -> {
-                pendingWarRender.set(false);
-                if (running.get()) renderWarMaps();
-            });
-        } catch (RejectedExecutionException ignored) {
-            pendingWarRender.set(false);
-        }
-    }
-
-    private void renderWarMaps() {
+    private void renderTerritoryAndWarMarkers() {
         if (!running.get()) return;
+        TerritorySnapshot snapshot = territorySnapshot;
         List<WarOverlay> wars = warSnapshot;
+
         for (BlueMapMap map : blueMap.getMaps()) {
             String dimension = dimensionFromWorldId(map.getWorld().getId());
-            MarkerSet warSet = markerSet(map, WAR_MARKERS_ID, "Войны");
+            MarkerSet territorySet = markerSet(map, TERRITORY_MARKERS_ID, "Территории");
+            MarkerSet coreSet = markerSet(map, CORE_MARKERS_ID, "CORE — защищённое ядро");
+            MarkerSet frontierSet = markerSet(map, FRONTIER_MARKERS_ID, "FRONTIER — пограничные зоны");
+            MarkerSet labelSet = markerSet(map, LABEL_MARKERS_ID, "Подписи карты");
+            MarkerSet warSet = markerSet(map, WAR_MARKERS_ID, "Войны VMWar");
+
+            territorySet.getMarkers().clear();
+            coreSet.getMarkers().clear();
+            frontierSet.getMarkers().clear();
+            labelSet.getMarkers().clear();
             warSet.getMarkers().clear();
+            iconUrlsByDimensionAndColor.clear();
 
             float y = overlayY(dimension);
-            for (WarOverlay war : wars) {
-                if (!war.dimension().equals(dimension)) continue;
+            for (TerritoryData territory : snapshot.territories()) {
+                if (!territory.dimension().equals(dimension)) continue;
 
-                List<Ring> rings = traceCellBoundaries(war.chunks());
-                if (rings.isEmpty()) continue;
+                addAreaMarkers(map, territorySet, "territory:" + territory.id(),
+                        territory.name(), territory.areas(), territory.borderColor(),
+                        territory.fillColor(), territory.personal() ? 0.0f : 0.14f, 3.0f, y);
 
+                // Personal territories keep their outer border, but the client hides
+                // personal-zone names and does not render their CORE/FRONTIER overlays.
+                if (!territory.personal() && !"PLAYER".equals(territory.type())) {
+                    addAreaMarkers(map, coreSet, "core:" + territory.id(),
+                            territory.name() + " — CORE", territory.coreAreas(),
+                            0x8FD8FF, 0x8FD8FF, 0.0f, 2.4f, y);
+                    addAreaMarkers(map, frontierSet, "frontier:" + territory.id(),
+                            territory.name() + " — FRONTIER", territory.frontierAreas(),
+                            territory.borderColor(), territory.borderColor(), 0.0f, 2.2f, y);
+                }
+
+                if (!territory.personal() && !"PLAYER".equals(territory.type())
+                        && !territory.areas().isEmpty()) {
+                    String label = territoryLabel(territory);
+                    if (!label.isBlank()) {
+                        double[] center = territoryLabelCenter(territory);
+                        POIMarker marker = new POIMarker(
+                                escapeHtml(label),
+                                new Vector3d(center[0], y, center[1]),
+                                colorIcon(map, territory.borderColor()),
+                                new Vector2i(16, 16)
+                        );
+                        marker.setDetail(escapeHtml(label));
+                        marker.setStyleClasses(List.of("vm-territory-label"));
+                        labelSet.put("territory-label:" + territory.id(), marker);
+                    }
+                }
+            }
+
+            int customLabelCount = 0;
+            for (LabelData label : snapshot.labels()) {
+                if (!label.dimension().equals(dimension) || customLabelCount >= 1200) continue;
+                POIMarker marker = new POIMarker(
+                        escapeHtml(label.text()),
+                        new Vector3d(label.x(), y, label.z()),
+                        colorIcon(map, label.color()),
+                        new Vector2i(16, 16)
+                );
+                marker.setDetail(escapeHtml(label.text()));
+                marker.setStyleClasses(List.of("vm-territory-label"));
+                labelSet.put("custom-label:" + label.id(), marker);
+                customLabelCount++;
+            }
+
+            renderWars(map, warSet, wars, snapshot, dimension, y);
+        }
+    }
+
+    private void addAreaMarkers(
+            BlueMapMap map,
+            MarkerSet markerSet,
+            String markerPrefix,
+            String label,
+            List<Area> areas,
+            int borderColor,
+            int fillColor,
+            float fillAlpha,
+            double lineWidth,
+            float y
+    ) {
+        if (areas == null || areas.isEmpty()) return;
+        List<Ring> rings = traceRectangleBoundaries(areas);
+        if (rings.isEmpty()) {
+            Logger.global.logWarning("Could not trace BlueMap territory contour for {}.", markerPrefix);
+            return;
+        }
+
+        List<Ring> outerRings = new ArrayList<>();
+        List<Ring> holeRings = new ArrayList<>();
+        for (Ring ring : rings) {
+            if (ring.signedArea() >= 0.0) outerRings.add(ring);
+            else holeRings.add(ring);
+        }
+        if (outerRings.isEmpty() && !holeRings.isEmpty()) {
+            Ring largest = holeRings.stream()
+                    .max(Comparator.comparingDouble(r -> Math.abs(r.signedArea())))
+                    .orElseThrow();
+            outerRings.add(new Ring(largest.points(), Math.abs(largest.signedArea())));
+            holeRings.remove(largest);
+        }
+
+        int index = 0;
+        for (Ring outer : outerRings) {
+            ShapeMarker marker = new ShapeMarker(escapeHtml(label), toShape(outer), y);
+            marker.setColors(new Color(borderColor, 1.0f), new Color(fillColor, fillAlpha));
+            marker.setLineWidth((float) lineWidth);
+            marker.setDepthTestEnabled(false);
+            for (Ring hole : holeRings) {
+                if (contains(outer.points(), hole.points().getFirst())) marker.getHoles().add(toShape(hole));
+            }
+            markerSet.put(markerPrefix + ":" + index++, marker);
+        }
+    }
+
+    private static String territoryLabel(TerritoryData territory) {
+        String name = territory.name() == null ? "" : territory.name().replace('\r', ' ').replace('\n', ' ').trim();
+        if (name.isBlank()) return "";
+
+        if ("COUNTRY".equals(territory.type())) {
+            String side = normalizeSide(territory.warSide());
+            if (side == null) side = normalizeSide(territory.id());
+            return switch (side == null ? "" : side) {
+                case "europe" -> "ЕВРОПА";
+                case "africa" -> "АФРИКА";
+                case "avstralia" -> "АЗИЯ";
+                default -> name.toUpperCase(java.util.Locale.ROOT);
+            };
+        }
+        return name;
+    }
+
+    private static String normalizeSide(String side) {
+        if (side == null || side.isBlank()) return null;
+        String normalized = side.trim().toLowerCase(java.util.Locale.ROOT);
+        if ("asia".equals(normalized) || "australia".equals(normalized)) normalized = "avstralia";
+        return normalized;
+    }
+
+    private static boolean containsChunk(List<Area> areas, int x, int z) {
+        for (Area area : areas) if (area.contains(x, z)) return true;
+        return false;
+    }
+
+    private static double[] territoryLabelCenter(TerritoryData territory) {
+        double weightedX = 0.0;
+        double weightedZ = 0.0;
+        double total = 0.0;
+        for (Area area : territory.areas()) {
+            double weight = Math.max(1.0, (double) area.chunkCount());
+            weightedX += ((double) area.minX() + area.maxX() + 1.0) * 8.0 * weight;
+            weightedZ += ((double) area.minZ() + area.maxZ() + 1.0) * 8.0 * weight;
+            total += weight;
+        }
+        if (total <= 0.0) return new double[]{0.0, 0.0};
+        double x = weightedX / total;
+        double z = weightedZ / total;
+        int chunkX = (int) Math.floor(x / 16.0);
+        int chunkZ = (int) Math.floor(z / 16.0);
+        if (containsChunk(territory.areas(), chunkX, chunkZ)) return new double[]{x, z};
+
+        Area largest = territory.areas().stream()
+                .max(Comparator.comparingLong(Area::chunkCount)).orElseThrow();
+        return new double[]{
+                ((double) largest.minX() + largest.maxX() + 1.0) * 8.0,
+                ((double) largest.minZ() + largest.maxZ() + 1.0) * 8.0
+        };
+    }
+
+    private static boolean containsChunk(List<Area> areas, int x, int z) {
+        for (Area area : areas) if (area.contains(x, z)) return true;
+        return false;
+    }
+
+    private void renderWars(
+            BlueMapMap map,
+            MarkerSet warSet,
+            List<WarOverlay> wars,
+            TerritorySnapshot snapshot,
+            String dimension,
+            float y
+    ) {
+        for (WarOverlay war : wars) {
+            if (!war.dimension().equals(dimension) || war.chunks().isEmpty()) continue;
+            boolean active = "ACTIVE".equals(war.state());
+            int accent = active ? 0xFF3B30 : 0xFFB020;
+            int attackerColor = sideColor(snapshot, war.attacker());
+            String attacker = sideDisplayName(snapshot, war.attacker());
+            String defender = sideDisplayName(snapshot, war.defender());
+            String phase = active ? "АКТИВНАЯ ВОЙНА" : "ПОДГОТОВКА К ВОЙНЕ";
+            String label = attacker + " → " + defender + " · " + phase + " · " + Math.round(war.progress()) + "%";
+
+            List<Ring> rings = traceCellBoundaries(war.chunks());
+            if (!rings.isEmpty()) {
                 List<Ring> outerRings = new ArrayList<>();
                 List<Ring> holeRings = new ArrayList<>();
                 for (Ring ring : rings) {
@@ -619,136 +880,87 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                     holeRings.remove(largest);
                 }
 
-                int color = "ACTIVE".equals(war.state()) ? 0xFF3B30 : 0xFFB020;
-                String phase = "ACTIVE".equals(war.state()) ? "АКТИВНАЯ ВОЙНА" : "ПОДГОТОВКА К ВОЙНЕ";
-                String label = phase + " · " + Math.round(war.progress()) + "%";
-                int component = 0;
+                int index = 0;
                 for (Ring outer : outerRings) {
-                    ShapeMarker border = new ShapeMarker(label, toShape(outer), y);
-                    border.setColors(new Color(color, 1.0f), new Color(color, 0.24f));
-                    border.setLineWidth(4);
+                    ShapeMarker border = new ShapeMarker(escapeHtml(label), toShape(outer), y);
+                    // The attacker's configured side colour ties the war sector to the same
+                    // country palette used by Territory Map; the interior accent distinguishes phase.
+                    border.setColors(new Color(attackerColor, 1.0f), new Color(accent, 0.16f));
+                    border.setLineWidth(4.0f);
                     border.setDepthTestEnabled(false);
                     for (Ring hole : holeRings) {
                         if (contains(outer.points(), hole.points().getFirst())) border.getHoles().add(toShape(hole));
                     }
-                    warSet.put("war:" + war.id() + ":sector:" + component++, border);
-                }
-
-                double targetX = ((double) war.targetX() + 0.5) * 16.0;
-                double targetZ = ((double) war.targetZ() + 0.5) * 16.0;
-                POIMarker warLabel = new POIMarker(
-                        escapeHtml(label),
-                        new Vector3d(targetX, y, targetZ),
-                        colorIcon(map, color),
-                        new Vector2i(16, 16)
-                );
-                warLabel.setDetail(escapeHtml(label + "\nЧанков в секторе: " + war.chunks().size()
-                        + "\nЦель: " + war.targetX() + ", " + war.targetZ()));
-                warLabel.setStyleClasses(List.of("vm-territory-label"));
-                warSet.put("war:" + war.id() + ":label", warLabel);
-            }
-        }
-    }
-
-    private void renderTerritoryMaps() {
-        if (!running.get()) return;
-
-        TerritorySnapshot snapshot = territorySnapshot;
-        for (BlueMapMap map : blueMap.getMaps()) {
-            String dimension = dimensionFromWorldId(map.getWorld().getId());
-            MarkerSet territorySet = markerSet(map, TERRITORY_MARKERS_ID, "Территории сервера");
-            MarkerSet labelSet = markerSet(map, LABEL_MARKERS_ID, "Подписи карты");
-
-            territorySet.getMarkers().clear();
-            labelSet.getMarkers().clear();
-            iconUrlsByDimensionAndColor.clear();
-
-            float y = overlayY(dimension);
-            for (TerritoryData territory : snapshot.territories()) {
-                if (!territory.dimension().equals(dimension)) continue;
-                addTerritoryMarkers(map, territorySet, territory, y);
-            }
-
-            for (LabelData label : snapshot.labels()) {
-                if (!label.dimension().equals(dimension)) continue;
-                String icon = colorIcon(map, label.color());
-                POIMarker marker = new POIMarker(
-                        escapeHtml(label.text()),
-                        new Vector3d(label.x(), y, label.z()),
-                        icon,
-                        new Vector2i(16, 16)
-                );
-                marker.setDetail(escapeHtml(label.text()));
-                marker.setStyleClasses(List.of("vm-territory-label"));
-                labelSet.put("label:" + label.id(), marker);
-            }
-        }
-    }
-
-    private void addTerritoryMarkers(BlueMapMap map, MarkerSet markerSet, TerritoryData territory, float y) {
-        List<Ring> rings = traceRectangleBoundaries(territory.areas());
-        if (rings.isEmpty()) {
-            Logger.global.logWarning("VM territory map: could not trace the boundary of territory '" + territory.id() + "'.");
-            return;
-        }
-
-        List<Ring> outerRings = new ArrayList<>();
-        List<Ring> holeRings = new ArrayList<>();
-        for (Ring ring : rings) {
-            if (ring.signedArea() >= 0.0) outerRings.add(ring);
-            else holeRings.add(ring);
-        }
-
-        if (outerRings.isEmpty() && !holeRings.isEmpty()) {
-            Ring largest = holeRings.stream()
-                    .max(Comparator.comparingDouble(r -> Math.abs(r.signedArea())))
-                    .orElseThrow();
-            outerRings.add(new Ring(largest.points(), Math.abs(largest.signedArea())));
-            holeRings.remove(largest);
-        }
-
-        Ring largestOuter = null;
-        int componentIndex = 0;
-        for (Ring outer : outerRings) {
-            ShapeMarker marker = new ShapeMarker(escapeHtml(territory.name()), toShape(outer), y);
-            marker.setColors(
-                    new Color(territory.borderColor(), 1.0f),
-                    new Color(territory.fillColor(), 0.20f)
-            );
-            marker.setLineWidth(3);
-            marker.setDepthTestEnabled(false);
-
-            for (Ring hole : holeRings) {
-                if (contains(outer.points(), hole.points().getFirst())) {
-                    marker.getHoles().add(toShape(hole));
+                    warSet.put("war:" + war.id() + ":sector:" + index++, border);
                 }
             }
 
-            markerSet.put("territory:" + territory.id() + ":border:" + componentIndex++, marker);
-            if (largestOuter == null || Math.abs(outer.signedArea()) > Math.abs(largestOuter.signedArea())) {
-                largestOuter = outer;
-            }
-        }
-
-        if (largestOuter != null && !territory.name().isBlank()) {
-            double[] center = centerOfBounds(largestOuter.points());
-            POIMarker name = new POIMarker(
-                    escapeHtml(territory.name()),
-                    new Vector3d(center[0] * 16.0, y, center[1] * 16.0),
-                    colorIcon(map, territory.borderColor()),
+            POIMarker warMarker = new POIMarker(
+                    escapeHtml(label),
+                    new Vector3d(((double) war.targetX() + 0.5) * 16.0, y,
+                            ((double) war.targetZ() + 0.5) * 16.0),
+                    colorIcon(map, accent),
                     new Vector2i(16, 16)
             );
-            name.setDetail(escapeHtml(territory.name()));
-            name.setStyleClasses(List.of("vm-territory-label"));
-            markerSet.put("territory-name:" + territory.id(), name);
+            warMarker.setDetail(escapeHtml(label + "\nСектор: " + war.chunks().size() + " чанков"
+                    + "\nЦель: " + war.targetX() + ", " + war.targetZ()));
+            warMarker.setStyleClasses(List.of("vm-territory-label"));
+            warSet.put("war:" + war.id() + ":label", warMarker);
         }
     }
 
-    /**
-     * Merges the chunk-aligned rectangles that represent one saved territory.
-     * Shared edges are cancelled, leaving only the real outer borders and holes.
-     * Work is proportional to the rectangles' perimeters rather than their area.
-     */
+    private static String sideDisplayName(TerritorySnapshot snapshot, String side) {
+        if (side != null && side.startsWith("vmwp_")) return "ЛИЧНАЯ ТЕРРИТОРИЯ";
+        String normalized = normalizeSide(side);
+        if (normalized != null) {
+            for (TerritoryData territory : snapshot.territories()) {
+                if ("COUNTRY".equals(territory.type()) && normalized.equals(normalizeSide(territory.warSide()))) {
+                    String label = territoryLabel(territory);
+                    if (!label.isBlank()) return label;
+                }
+            }
+        }
+        return switch (normalized == null ? "" : normalized) {
+            case "europe" -> "ЕВРОПА";
+            case "africa" -> "АФРИКА";
+            case "avstralia" -> "АЗИЯ";
+            default -> side == null ? "НЕИЗВЕСТНАЯ СТОРОНА" : side;
+        };
+    }
+
+    private static int sideColor(TerritorySnapshot snapshot, String side) {
+        String normalized = normalizeSide(side);
+        if (normalized != null) {
+            for (TerritoryData territory : snapshot.territories()) {
+                if ("COUNTRY".equals(territory.type()) && normalized.equals(normalizeSide(territory.warSide()))) {
+                    return territory.sideBorderColor();
+                }
+            }
+        }
+        return 0xFFB020;
+    }
+
+    private static void skipLives(DataInputStream input) throws IOException {
+        int count = input.readInt();
+        if (count < 0 || count > MAX_LIVES_ENTRIES) throw new IOException("Invalid VMWar lives map size: " + count);
+        for (int i = 0; i < count; i++) {
+            input.readLong();
+            input.readLong();
+            input.readInt();
+        }
+    }
+
+    private void cacheOverlayHeights() {
+        for (ServerLevel level : server.getAllLevels()) {
+            String dimension = level.dimension().identifier().toString();
+            overlayHeights.put(dimension, level.getSeaLevel() + 1.0f);
+        }
+    }
+
+    private static float alphaColor(int rgb, float alpha) {
+        return alpha <= 0.0f ? 0.0f : Math.max(0.0f, Math.min(1.0f, alpha));
+    }
+
     private static List<Ring> traceRectangleBoundaries(List<Area> areas) {
         if (areas == null || areas.isEmpty()) return List.of();
 
@@ -847,98 +1059,6 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         }
 
         return rings;
-    }
-
-    private void renderClaimsForDimension(String dimension) {
-        if (!running.get()) return;
-
-        List<ClaimData> claims = claimsByDimension.getOrDefault(dimension, List.of());
-        Map<ClaimGroupKey, Set<Cell>> groups = new LinkedHashMap<>();
-        for (ClaimData claim : claims) {
-            ClaimGroupKey key = new ClaimGroupKey(
-                    claim.ownerId(),
-                    claim.subConfigIndex(),
-                    claim.displayName(),
-                    claim.color() & 0x00FFFFFF
-            );
-            groups.computeIfAbsent(key, ignored -> new HashSet<>()).add(new Cell(claim.chunkX(), claim.chunkZ()));
-        }
-
-        float y = overlayY(dimension);
-        for (BlueMapMap map : blueMap.getMaps()) {
-            if (!dimensionFromWorldId(map.getWorld().getId()).equals(dimension)) continue;
-
-            MarkerSet markerSet = markerSet(map, CLAIM_MARKERS_ID, "Владения игроков");
-            markerSet.getMarkers().clear();
-            iconUrlsByDimensionAndColor.clear();
-
-            for (Map.Entry<ClaimGroupKey, Set<Cell>> entry : groups.entrySet()) {
-                renderClaimGroup(map, markerSet, entry.getKey(), entry.getValue(), y);
-            }
-        }
-    }
-
-    private void renderClaimGroup(
-            BlueMapMap map,
-            MarkerSet markerSet,
-            ClaimGroupKey group,
-            Set<Cell> cells,
-            float y
-    ) {
-        if (cells.isEmpty()) return;
-
-        List<Ring> rings = traceCellBoundaries(cells);
-        if (rings.isEmpty()) return;
-
-        List<Ring> outerRings = new ArrayList<>();
-        List<Ring> holeRings = new ArrayList<>();
-        for (Ring ring : rings) {
-            if (ring.signedArea() >= 0.0) outerRings.add(ring);
-            else holeRings.add(ring);
-        }
-
-        if (outerRings.isEmpty() && !holeRings.isEmpty()) {
-            Ring largest = holeRings.stream().max(Comparator.comparingDouble(r -> Math.abs(r.signedArea()))).orElseThrow();
-            outerRings.add(new Ring(largest.points(), Math.abs(largest.signedArea())));
-            holeRings.remove(largest);
-        }
-
-        String groupKey = group.ownerId() + ":" + group.subConfigIndex();
-        String icon = colorIcon(map, group.color());
-        int componentIndex = 0;
-
-        for (Ring outer : outerRings) {
-            Shape outerShape = toShape(outer);
-            ShapeMarker marker = new ShapeMarker(escapeHtml(group.displayName()), outerShape, y);
-            marker.setColors(
-                    new Color(group.color(), 1.0f),
-                    new Color(group.color(), 0.18f)
-            );
-            marker.setLineWidth(2);
-            marker.setDepthTestEnabled(false);
-
-            for (Ring hole : holeRings) {
-                if (contains(outer.points(), hole.points().getFirst())) {
-                    marker.getHoles().add(toShape(hole));
-                }
-            }
-
-            String markerId = "claim:" + groupKey + ":border:" + componentIndex;
-            markerSet.put(markerId, marker);
-
-            double[] center = centerOfBounds(outer.points());
-            POIMarker ownerMarker = new POIMarker(
-                    escapeHtml(group.displayName()),
-                    new Vector3d(center[0] * 16.0, y, center[1] * 16.0),
-                    icon,
-                    new Vector2i(16, 16)
-            );
-            ownerMarker.setDetail(escapeHtml("Владелец: " + group.displayName() + "\nЧанков: " + cells.size()));
-            ownerMarker.setStyleClasses(List.of("vm-territory-label"));
-            markerSet.put("claim:" + groupKey + ":name:" + componentIndex, ownerMarker);
-
-            componentIndex++;
-        }
     }
 
     private static List<Ring> traceCellBoundaries(Set<Cell> cells) {
@@ -1083,6 +1203,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         return inside;
     }
 
+
     private MarkerSet markerSet(BlueMapMap map, String id, String label) {
         return map.getMarkerSets().computeIfAbsent(id, ignored -> new MarkerSet(label, true, false));
     }
@@ -1134,58 +1255,58 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         }
     }
 
+
+    private float overlayY(String dimension) {
+        return overlayHeights.getOrDefault(dimension, 64.0f);
+    }
+
+    private static String escapeHtml(String text) {
+        return text
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&#39;");
+    }
+
     @Override
     public void close() {
         if (!running.compareAndSet(true, false)) return;
 
-        Object provider = openPacProvider;
-        openPacProvider = null;
-        if (provider != null) {
-            try {
-                java.lang.reflect.Method releaseMethod = provider.getClass().getDeclaredMethod("release");
-                releaseMethod.setAccessible(true);
-                releaseMethod.invoke(provider);
-            } catch (ReflectiveOperationException error) {
-                Logger.global.logWarning("VM territory map: failed to detach the Open Parties and Claims callback: " + error.getMessage());
-            }
+        WatchService territoryWatcher = territoryWatchService;
+        territoryWatchService = null;
+        if (territoryWatcher != null) {
+            try { territoryWatcher.close(); } catch (IOException ignored) { }
         }
-
-        WatchService warWatcher = warWatchService;
+        WatchService warsWatcher = warWatchService;
         warWatchService = null;
-        if (warWatcher != null) {
-            try {
-                warWatcher.close();
-            } catch (IOException ignored) {
-            }
+        if (warsWatcher != null) {
+            try { warsWatcher.close(); } catch (IOException ignored) { }
         }
-        Thread warThread = warWatchThread;
+
+        Thread territoryThread = territoryWatchThread;
+        territoryWatchThread = null;
+        if (territoryThread != null) territoryThread.interrupt();
+        Thread warsThread = warWatchThread;
         warWatchThread = null;
-        if (warThread != null) warThread.interrupt();
+        if (warsThread != null) warsThread.interrupt();
 
-        WatchService watcher = watchService;
-        watchService = null;
-        if (watcher != null) {
-            try {
-                watcher.close();
-            } catch (IOException ignored) {
-            }
-        }
-
-        Thread thread = watchThread;
-        watchThread = null;
-        if (thread != null) thread.interrupt();
-        claimsByDimension.clear();
-        overlayHeights.clear();
-        warSnapshot = List.of();
-        claimRevisions.clear();
-        pendingClaimRenders.clear();
         markerRenderer.shutdownNow();
         try {
             if (!markerRenderer.awaitTermination(5, TimeUnit.SECONDS)) {
-                Logger.global.logWarning("VM territory map: marker renderer did not stop within 5 seconds.");
+                Logger.global.logWarning("VM territory map marker renderer did not stop within 5 seconds.");
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }
+
+        territorySnapshot = TerritorySnapshot.empty();
+        diskSnapshot = TerritorySnapshot.empty();
+        warSnapshot = List.of();
+        apiSnapshotJson = null;
+        apiRevisionSupplier = null;
+        apiSnapshotSupplier = null;
+        iconUrlsByDimensionAndColor.clear();
+        overlayHeights.clear();
     }
 }
