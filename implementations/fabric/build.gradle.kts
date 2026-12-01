@@ -5,15 +5,15 @@ plugins {
     alias ( libs.plugins.loom )
 }
 
-val supportedMinecraftVersions = listOf(
-    "26.1", "26.1.1", "26.1.2",
-    "26.2",
-    "26.3"
-)
+repositories {
+    maven { url = uri("https://www.cursemaven.com") }
+}
 
-val minecraftVersion = "26.1"
-val fabricLoaderVersion = "0.18.4"
-val fabricApiVersion = "0.144.0+26.1"
+val supportedMinecraftVersions = listOf("26.2")
+
+val minecraftVersion = "26.2"
+val fabricLoaderVersion = "0.19.5"
+val fabricApiVersion = "0.161.0+26.2"
 
 val shadowInclude: Configuration = configurations.create("shadowInclude")
 configurations.api.get().extendsFrom(shadowInclude)
@@ -27,6 +27,8 @@ dependencies {
     minecraft ("com.mojang:minecraft:${minecraftVersion}")
     implementation ("net.fabricmc:fabric-loader:${fabricLoaderVersion}")
     implementation ("net.fabricmc.fabric-api:fabric-api:${fabricApiVersion}")
+    // Optional API integration; the dependency is compile-only and is never bundled.
+    modCompileOnly ("curse.maven:open-parties-and-claims-636608:9927857")
     implementation ( libs.fabric.permissions )
 
     shadowInclude ( libs.bluecommands.brigadier ) {
