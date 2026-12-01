@@ -803,6 +803,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                             territoryTextHtml(label, labelColor, fontSize)
                     );
                     marker.setStyleClasses(List.of("vm-territory-text-label"));
+                    marker.setAnchor(0, fontSize / 2);
                     marker.setMinDistance(1.0);
                     marker.setMaxDistance(SETTLEMENT_LABEL_MAX_DISTANCE);
                     labelSet.put("territory-label:" + territory.id(), marker);
@@ -822,6 +823,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                                 territoryTextHtml(label, labelColor, scaledFontSize)
                         );
                         marker.setStyleClasses(List.of("vm-territory-text-label"));
+                        marker.setAnchor(0, scaledFontSize / 2);
                         marker.setMinDistance(minDistances[level]);
                         marker.setMaxDistance(maxDistances[level]);
                         labelSet.put("territory-label:" + territory.id() + ":zoom-" + level, marker);
@@ -935,9 +937,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
      */
     private static String territoryTextHtml(String text, int color, int fontSize) {
         String safeColor = String.format("%06X", color & 0x00FFFFFF);
-        return "<div style=\"display:inline-block;position:relative;transform:translate(-50%,-50%);"
-                + "white-space:nowrap;overflow:visible;word-break:keep-all;overflow-wrap:normal;"
-                + "writing-mode:horizontal-tb;text-align:center;line-height:1;font-family:Arial,sans-serif;"
+        return "<div style=\"display:inline-block;position:relative;transform:translateX(-50%);"
+                + "height:" + fontSize + "px;white-space:nowrap;overflow:visible;word-break:keep-all;overflow-wrap:normal;"
+                + "writing-mode:horizontal-tb;text-align:center;line-height:" + fontSize + "px;font-family:Arial,sans-serif;"
                 + "font-size:" + fontSize + "px;font-weight:800;letter-spacing:0.02em;"
                 + "color:#" + safeColor + ";text-shadow:0 1px 3px #000,0 0 5px #000;"
                 + "pointer-events:none;user-select:none;\">"
