@@ -120,7 +120,6 @@ public class FabricMod implements ModInitializer, Server {
 
         ServerLifecycleEvents.SERVER_STOPPING.register((MinecraftServer server) -> {
             stopTerritoryWebMapIntegration();
-            shutdownOptionalOpenPac(server);
             pluginInstance.unload();
             Logger.global.logInfo("BlueMap unloaded!");
             if (this.serverInstance == server) this.serverInstance = null;
@@ -136,9 +135,13 @@ public class FabricMod implements ModInitializer, Server {
 
         ServerTickEvents.END_SERVER_TICK.register((MinecraftServer server) -> {
             try {
-                if (server == this.serverInstance) this.updateSomePlayers();
+                if (server == this.serverInstance) {
+                    this.updateSomePlayers();
+                    TerritoryWebMapIntegration integration = this.territoryWebMapIntegration;
+                    if (integration != null) integration.tick();
+                }
             } catch (RuntimeException e) {
-                Logger.global.logError("Exception trying to update players", e);
+                Logger.global.logError("Exception while updating BlueMap server integration", e);
             }
         });
 
@@ -169,22 +172,6 @@ public class FabricMod implements ModInitializer, Server {
         // Closing the watcher and dropping API references does not access world state,
         // so this is also safe during server shutdown.
         stopTerritoryWebMapIntegration();
-    }
-
-    private void shutdownOptionalOpenPac(MinecraftServer server) {
-        if (!net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("openpartiesandclaims")) return;
-        try {
-            Class<?> providerType = Class.forName(
-                    "de.bluecolored.bluemap.fabric.OpenPacTerritoryProvider",
-                    true,
-                    getClass().getClassLoader()
-            );
-            java.lang.reflect.Method shutdownMethod = providerType.getDeclaredMethod("shutdown", MinecraftServer.class);
-            shutdownMethod.setAccessible(true);
-            shutdownMethod.invoke(null, server);
-        } catch (ReflectiveOperationException error) {
-            Logger.global.logWarning("VM territory map: failed to stop the Open Parties and Claims listener: " + error.getMessage());
-        }
     }
 
     private void stopTerritoryWebMapIntegration() {
