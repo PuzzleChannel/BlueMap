@@ -540,7 +540,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
     private void cacheOverlayHeights() {
         for (ServerLevel level : server.getAllLevels()) {
             String dimension = level.dimension().identifier().toString();
-            overlayHeights.put(dimension, level.getMaxY() + 1.0f);
+            overlayHeights.put(dimension, level.getSeaLevel() + 1.0f);
         }
     }
 
