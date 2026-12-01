@@ -292,7 +292,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
                 if (line.isBlank()) continue;
                 try {
-                    String[] fields = line.split("\\\\|", -1);
+                    String[] fields = line.split("\\|", -1);
                     // WarData.toStorageLine stores the sector as field 19 (zero-based).
                     if (fields.length < 20) continue;
 
@@ -641,8 +641,8 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
                         colorIcon(map, color),
                         new Vector2i(16, 16)
                 );
-                warLabel.setDetail(escapeHtml(label + "\\nЧанков в секторе: " + war.chunks().size()
-                        + "\\nЦель: " + war.targetX() + ", " + war.targetZ()));
+                warLabel.setDetail(escapeHtml(label + "\nЧанков в секторе: " + war.chunks().size()
+                        + "\nЦель: " + war.targetX() + ", " + war.targetZ()));
                 warLabel.setStyleClasses(List.of("vm-territory-label"));
                 warSet.put("war:" + war.id() + ":label", warLabel);
             }
