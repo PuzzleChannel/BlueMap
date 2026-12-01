@@ -393,7 +393,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
         TerritorySnapshot snapshot = territorySnapshot;
         for (BlueMapMap map : blueMap.getMaps()) {
-            String dimension = map.getWorld().getId();
+            String dimension = dimensionFromWorldId(map.getWorld().getId());
             MarkerSet territorySet = markerSet(map, TERRITORY_MARKERS_ID, "Территории сервера");
             MarkerSet labelSet = markerSet(map, LABEL_MARKERS_ID, "Подписи карты");
 
@@ -483,7 +483,7 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
         float y = overlayY(dimension);
         for (BlueMapMap map : blueMap.getMaps()) {
-            if (!map.getWorld().getId().equals(dimension)) continue;
+            if (!dimensionFromWorldId(map.getWorld().getId()).equals(dimension)) continue;
 
             MarkerSet markerSet = markerSet(map, CLAIM_MARKERS_ID, "Владения игроков");
             markerSet.getMarkers().clear();
@@ -701,6 +701,11 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
 
     private MarkerSet markerSet(BlueMapMap map, String id, String label) {
         return map.getMarkerSets().computeIfAbsent(id, ignored -> new MarkerSet(label, true, false));
+    }
+
+    private static String dimensionFromWorldId(String worldId) {
+        int separator = worldId.lastIndexOf('#');
+        return separator >= 0 ? worldId.substring(separator + 1) : worldId;
     }
 
     private float overlayY(String dimension) {
