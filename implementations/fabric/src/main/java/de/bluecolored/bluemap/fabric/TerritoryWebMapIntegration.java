@@ -1035,9 +1035,10 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
         String normalized = normalizeSide(side);
         if (normalized != null) {
             for (TerritoryData territory : snapshot.territories()) {
-                if ("COUNTRY".equals(territory.type()) && normalized.equals(normalizeSide(territory.warSide()))) {
-                    return territory.sideBorderColor();
-                }
+                if (!"COUNTRY".equals(territory.type())) continue;
+                String territorySide = normalizeSide(territory.warSide());
+                if (territorySide == null) territorySide = normalizeSide(territory.id());
+                if (normalized.equals(territorySide)) return territory.sideBorderColor();
             }
         }
         return 0xFFB020;
