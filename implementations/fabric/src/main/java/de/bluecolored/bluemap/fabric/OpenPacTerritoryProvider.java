@@ -67,10 +67,36 @@ final class OpenPacTerritoryProvider implements IClaimsManagerListenerAPI, AutoC
     private final AtomicBoolean closed = new AtomicBoolean(false);
 
     private IServerClaimsManagerAPI claimsManager;
+    private static OpenPacTerritoryProvider activeProvider;
 
     OpenPacTerritoryProvider(MinecraftServer server, BiConsumer<String, List<Claim>> updateListener) {
         this.server = server;
         this.updateListener = updateListener;
+    }
+
+    static synchronized OpenPacTerritoryProvider acquire(
+            MinecraftServer server,
+            BiConsumer<String, List<Claim>> updateListener
+    ) {
+        if (activeProvider == null || activeProvider.server != server || activeProvider.closed.get()) {
+            activeProvider = new OpenPacTerritoryProvider(server, updateListener);
+            activeProvider.start();
+        } else {
+            activeProvider.updateListener = updateListener;
+            activeProvider.refreshAllDimensions();
+        }
+        return activeProvider;
+    }
+
+    static synchronized void shutdown(MinecraftServer server) {
+        OpenPacTerritoryProvider provider = activeProvider;
+        if (provider == null || provider.server != server) return;
+        activeProvider = null;
+        provider.close();
+    }
+
+    void release() {
+        updateListener = null;
     }
 
     void start() {
