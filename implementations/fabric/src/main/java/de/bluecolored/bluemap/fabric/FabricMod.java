@@ -26,6 +26,7 @@ package de.bluecolored.bluemap.fabric;
 
 import com.github.benmanes.caffeine.cache.LoadingCache;
 import de.bluecolored.bluecommands.brigadier.BrigadierBridge;
+import de.bluecolored.bluemap.api.BlueMapAPI;
 import de.bluecolored.bluemap.common.commands.BrigadierExecutionHandler;
 import de.bluecolored.bluemap.common.commands.Commands;
 import de.bluecolored.bluemap.common.plugin.Plugin;
@@ -63,6 +64,7 @@ public class FabricMod implements ModInitializer, Server {
 
     private final Plugin pluginInstance;
     private MinecraftServer serverInstance = null;
+    private volatile TerritoryWebMapIntegration territoryWebMapIntegration;
 
     private final FabricEventForwarder eventForwarder;
 
@@ -117,8 +119,10 @@ public class FabricMod implements ModInitializer, Server {
         });
 
         ServerLifecycleEvents.SERVER_STOPPING.register((MinecraftServer server) -> {
+            stopTerritoryWebMapIntegration();
             pluginInstance.unload();
             Logger.global.logInfo("BlueMap unloaded!");
+            if (this.serverInstance == server) this.serverInstance = null;
         });
 
         ServerPlayConnectionEvents.JOIN.register((handler, sender, server) -> {
@@ -137,8 +141,39 @@ public class FabricMod implements ModInitializer, Server {
             }
         });
 
+        // The web-map integration is attached to BlueMap API lifecycle events so it also
+        // survives a /bluemap reload without scanning or blocking the render thread.
+        BlueMapAPI.onEnable(this::onBlueMapEnabled);
+        BlueMapAPI.onDisable(this::onBlueMapDisabled);
+
         this.eventForwarder.init();
 
+    }
+
+    private void onBlueMapEnabled(BlueMapAPI api) {
+        MinecraftServer server = this.serverInstance;
+        if (server == null) return;
+
+        server.execute(() -> {
+            if (this.serverInstance != server) return;
+
+            stopTerritoryWebMapIntegration();
+            TerritoryWebMapIntegration integration = new TerritoryWebMapIntegration(server, api);
+            this.territoryWebMapIntegration = integration;
+            integration.start();
+        });
+    }
+
+    private void onBlueMapDisabled(BlueMapAPI api) {
+        // Closing the watcher and dropping API references does not access world state,
+        // so this is also safe during server shutdown.
+        stopTerritoryWebMapIntegration();
+    }
+
+    private void stopTerritoryWebMapIntegration() {
+        TerritoryWebMapIntegration integration = this.territoryWebMapIntegration;
+        this.territoryWebMapIntegration = null;
+        if (integration != null) integration.close();
     }
 
     @Override
