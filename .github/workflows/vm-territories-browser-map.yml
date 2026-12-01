@@ -20,6 +20,9 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
+      - name: Set integration build version
+        run: git tag -f "v5.29-vm.${{ github.run_number }}"
+
       - name: Set up Java 25
         uses: actions/setup-java@v6
         with:
