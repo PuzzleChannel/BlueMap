@@ -835,12 +835,18 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             int customLabelCount = 0;
             for (LabelData label : snapshot.labels()) {
                 if (!label.dimension().equals(dimension) || customLabelCount >= MAX_CUSTOM_LABELS_PER_MAP) continue;
-                POIMarker marker = new POIMarker(
+
+                // Admin-created text labels use the same no-wrap HTML renderer as territory
+                // names. POIMarker's default label width can wrap Cyrillic text one character
+                // per line, which is especially noticeable for long custom labels.
+                int fontSize = 14;
+                HtmlMarker marker = new HtmlMarker(
                         escapeHtml(label.text()),
-                        new Vector3d(label.x(), y, label.z())
+                        new Vector3d(label.x(), y, label.z()),
+                        territoryTextHtml(label.text(), label.color(), fontSize)
                 );
-                marker.setDetail(colorLabelHtml(label.text(), label.color()));
-                marker.setStyleClasses(List.of("vm-territory-label"));
+                marker.setStyleClasses(List.of("vm-territory-text-label"));
+                marker.setAnchor(0, fontSize / 2);
                 marker.setMinDistance(1.0);
                 marker.setMaxDistance(CUSTOM_LABEL_MAX_DISTANCE);
                 labelSet.put("custom-label:" + label.id(), marker);
