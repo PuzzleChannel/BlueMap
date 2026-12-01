@@ -750,12 +750,9 @@ final class TerritoryWebMapIntegration implements AutoCloseable {
             }
 
             // Match the client renderer's label priority while keeping every contour.
+            // List.sort is stable: equal-priority labels keep TerritoryStore's insertion order.
             territoryLabelCandidates.sort(
                     Comparator.comparingInt((TerritoryData territory) -> territoryLabelRank(territory.type()))
-                            .thenComparing(
-                                    Comparator.comparingLong((TerritoryData territory) -> territory.areas().stream()
-                                            .mapToLong(Area::chunkCount).sum()).reversed()
-                            )
             );
             int territoryLabelCount = 0;
             for (TerritoryData territory : territoryLabelCandidates) {
