@@ -12,7 +12,7 @@ repositories {
 val supportedMinecraftVersions = listOf("26.2")
 
 val minecraftVersion = "26.2"
-val fabricLoaderVersion = "0.19.5"
+val fabricLoaderVersion = "0.20.1"
 val fabricApiVersion = "0.161.0+26.2"
 
 val shadowInclude: Configuration = configurations.create("shadowInclude")
@@ -27,8 +27,6 @@ dependencies {
     minecraft ("com.mojang:minecraft:${minecraftVersion}")
     implementation ("net.fabricmc:fabric-loader:${fabricLoaderVersion}")
     implementation ("net.fabricmc.fabric-api:fabric-api:${fabricApiVersion}")
-    // Optional API integration; the dependency is compile-only and is never bundled.
-    modCompileOnly ("maven.modrinth:gF3BGWvG:Z5TkbNzv")
     implementation ( libs.fabric.permissions )
 
     shadowInclude ( libs.bluecommands.brigadier ) {
